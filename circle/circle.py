@@ -115,8 +115,32 @@ def goto(page, url, wait_time=True):
             page.wait_for_selector('time', timeout=15000)
         except Exception:
             pass
-    page.wait_for_timeout(1500)
+    try:
+        page.wait_for_load_state('networkidle', timeout=15000)  # 30 Nov: a click before the page settled did not register
+    except Exception:
+        pass
+    page.wait_for_timeout(2500)
     check_page(page)
+
+
+def has_icon(page, name):
+    return page.evaluate("(n) => [...document.querySelectorAll('svg title')].some(t => t.textContent === n)", name)
+
+
+def click_icon(page, name, last=False):
+    """Real mouse click on the button around the first (or last) svg titled `name`. Returns False if none."""
+    box = page.evaluate("""([n, last]) => { const all = [...document.querySelectorAll('svg')].filter(x => x.querySelector('title')?.textContent === n);
+        const s = last ? all[all.length - 1] : all[0]; const b = s && (s.closest('[role=button]') || s);
+        if (!b) return null; b.scrollIntoView({block: 'center'}); const r = b.getBoundingClientRect();
+        return {x: r.x + r.width / 2, y: r.y + r.height / 2}; }""", [name, last])
+    if not box:
+        return False
+    page.wait_for_timeout(500)
+    box = page.evaluate("""([n, last]) => { const all = [...document.querySelectorAll('svg')].filter(x => x.querySelector('title')?.textContent === n);
+        const s = last ? all[all.length - 1] : all[0]; const b = s && (s.closest('[role=button]') || s);
+        const r = b.getBoundingClientRect(); return {x: r.x + r.width / 2, y: r.y + r.height / 2}; }""", [name, last])
+    page.mouse.click(box['x'], box['y'])
+    return True
 
 
 JS_POSTS = """(h) => {
@@ -208,16 +232,18 @@ def gate_ok(handle, their, reply):
 
 def like(page, href):
     goto(page, 'https://www.threads.com' + href)
-    if page.locator('svg:has(title:text-is("Unlike"))').count():
+    if has_icon(page, 'Unlike'):
         return 'already liked'
-    # Same script that liked 10 posts in Chrome on 30 Nov: the first Like icon on a post page is the main post.
-    page.evaluate("""() => { const s = [...document.querySelectorAll('svg')].find(x => x.querySelector('title')?.textContent === 'Like');
-        const b = s && s.closest('[role=button]'); if (b) b.click(); return !!b; }""")
-    page.wait_for_timeout(2000)
-    if not page.locator('svg:has(title:text-is("Unlike"))').count():
-        shot(page, 'likefail')
-        raise RuntimeError('like did not register')
-    return 'liked'
+    for attempt in range(2):
+        # The first Like icon on a post page is the main post (checked in Chrome on 30 Nov).
+        if not click_icon(page, 'Like'):
+            break
+        page.wait_for_timeout(2500)
+        if has_icon(page, 'Unlike'):
+            return 'liked'
+        page.wait_for_timeout(3000)
+    shot(page, 'likefail')
+    raise RuntimeError('like did not register')
 
 
 def comment(page, href, text):
@@ -234,7 +260,9 @@ def comment(page, href, text):
     sent = page.evaluate("""() => { const box = [...document.querySelectorAll('[contenteditable=true]')].pop(); let c = box;
         for (let k = 0; k < 8 && c; k++) { c = c.parentElement;
           const b = [...c.querySelectorAll('[role=button]')].find(x => [...x.querySelectorAll('svg title')].some(t => t.textContent === 'Reply'));
-          if (b) { b.click(); return true; } } return false; }""")
+          if (b) { const r = b.getBoundingClientRect(); return {x: r.x + r.width / 2, y: r.y + r.height / 2}; } } return null; }""")
+    if sent:
+        page.mouse.click(sent['x'], sent['y'])
     if not sent:
         shot(page, 'nosend')
         raise RuntimeError('send button not found')
@@ -306,6 +334,11 @@ def run_act(a):
                 except Exception as e:
                     lines.append(f'FAILED: {e}')
                 tday = now().date()
+                if lines and all(l.startswith('FAILED') for l in lines):
+                    # Nothing happened on Threads: keep the plan and the date so the next run retries it.
+                    patch([(r['id'], {'Touch log': (f.get('Touch log', '') + '\n' + f"{tday} " + '; '.join(lines) + ' (cloud, will retry)').strip()})])
+                    print('ACT FAILED, kept plan', h, lines)
+                    continue
                 fields = {'Touch log': (f.get('Touch log', '') + '\n' + f"{tday} " + '; '.join(lines) + ' (cloud)').strip(),
                           'Touches': int(f.get('Touches') or 0) + (0 if all(l.startswith('FAILED') for l in lines) else 1),
                           'Last touch': tday.isoformat(),
