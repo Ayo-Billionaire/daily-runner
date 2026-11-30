@@ -17,29 +17,41 @@ def logged_in(ctx):
     names = {(c['domain'].lstrip('.'), c['name']) for c in ctx.cookies()}
     ig = ('instagram.com', 'sessionid') in names
     fb = ('facebook.com', 'c_user') in names and ('facebook.com', 'xs') in names
-    return ig, fb
+    th = ('threads.com', 'ds_user_id') in names or ('threads.com', 'sessionid') in names
+    return ig, fb, th
 
 
 def main():
     with sync_playwright() as p:
         br = p.chromium.launch(headless=False, args=['--disable-blink-features=AutomationControlled'])
-        ctx = br.new_context(user_agent=ua_for(br), viewport={'width': 1440, 'height': 900}, locale='en-US')
+        # 30 Nov 2026: start from the saved browser when there is one, so logins that still work are kept.
+        saved = None
+        enc = os.path.join(ROOT, 'state', 'browser.enc')
+        if os.path.exists(enc):
+            try:
+                from common import state_key as _sk
+                saved = json.loads(_sk().decrypt(open(enc, 'rb').read()))
+            except Exception:
+                saved = None
+        ctx = br.new_context(user_agent=ua_for(br), viewport={'width': 1440, 'height': 900}, locale='en-US', storage_state=saved)
         ig_page = ctx.new_page()
         ig_page.goto('https://www.instagram.com/accounts/login/')
         fb_page = ctx.new_page()
         fb_page.goto('https://www.facebook.com/login/')
-        print('A browser window opened with two tabs. Log into Instagram (tab 1) and Facebook (tab 2) yourself.')
-        print('Use the sending accounts. Enter any code they send. This window closes by itself when both are in.')
+        th_page = ctx.new_page()
+        th_page.goto('https://www.threads.com/login')
+        print('A browser window opened with three tabs. Log into Instagram (tab 1), Facebook (tab 2) and Threads (tab 3, use Continue with Instagram) yourself.')
+        print('Use the sending accounts. Enter any code they send. This window closes by itself when all three are in.')
         t0 = time.time()
         while time.time() - t0 < LIMIT:
-            ig, fb = logged_in(ctx)
-            if ig and fb:
+            ig, fb, th = logged_in(ctx)
+            if ig and fb and th:
                 time.sleep(8)  # let both sites finish setting their cookies
                 break
             time.sleep(4)
         else:
-            ig, fb = logged_in(ctx)
-            print(f'Timed out. Instagram logged in: {ig}. Facebook logged in: {fb}. Nothing saved; run it again.')
+            ig, fb, th = logged_in(ctx)
+            print(f'Timed out. Instagram logged in: {ig}. Facebook logged in: {fb}. Threads logged in: {th}. Nothing saved; run it again.')
             br.close()
             return 1
         state = json.dumps(ctx.storage_state()).encode()
@@ -53,7 +65,7 @@ def main():
     subprocess.run(['git', 'commit', '-q', '-m', 'state update'], cwd=ROOT, check=True)
     subprocess.run(['git', 'pull', '-q', '--rebase'], cwd=ROOT, check=True)
     subprocess.run(['git', 'push', '-q'], cwd=ROOT, check=True)
-    print('Saved. Instagram and Facebook are logged in inside the sender browser. Tell Claude "done".')
+    print('Saved. Instagram, Facebook and Threads are logged in inside the sender browser. Tell Claude "done".')
     return 0
 
 

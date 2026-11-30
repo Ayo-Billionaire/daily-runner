@@ -11,17 +11,17 @@ const FALLBACK = 'ubuntu-24.04';
 // to be increased"; ubuntu-24.04 runs fine. Start on 24.04 until the owner's billing page says slim is covered.
 const FIRST = 'ubuntu-24.04';
 
-function gh(env, path, init = {}) {
-  return fetch(`https://api.github.com/repos/${REPO}${path}`, { ...init,
+function gh(env, path, init = {}, repo = REPO) {
+  return fetch(`https://api.github.com/repos/${repo}${path}`, { ...init,
     headers: { Authorization: 'Bearer ' + env.GH_DISPATCH_TOKEN, Accept: 'application/vnd.github+json',
                'User-Agent': 'runner-clock', 'X-GitHub-Api-Version': '2022-11-28', 'Content-Type': 'application/json' } });
 }
 
 async function note(env, msg) { console.log(msg); }
 
-async function dispatch(env, wf, inputs) {
-  const r = await gh(env, `/actions/workflows/${wf}/dispatches`, { method: 'POST', body: JSON.stringify({ ref: 'main', inputs }) });
-  await note(env, `${new Date().toISOString()} dispatch ${wf} ${JSON.stringify(inputs)} -> ${r.status}`);
+async function dispatch(env, wf, inputs, repo = REPO) {
+  const r = await gh(env, `/actions/workflows/${wf}/dispatches`, { method: 'POST', body: JSON.stringify({ ref: 'main', inputs }) }, repo);
+  await note(env, `${new Date().toISOString()} dispatch ${repo} ${wf} ${JSON.stringify(inputs)} -> ${r.status}`);
   return r.status;
 }
 
@@ -56,6 +56,7 @@ const SEND = { limit: '10', dry_run: 'false', force: 'false', only: '' };
 // 22 Nov 2026: GitHub's own schedule has never fired on this repo, so the lead finder and the approval tick start here too, every
 // day of the week. Tick slots (UTC): 11:30 lands before the 12:35 DM sync, 17:30 and 21:30 catch the rest of the day.
 const TICKS = ['11:30', '17:30', '21:30'];
+const CIRCLE_ACT = ['15:20', '18:40'];
 
 function due(d) {
   const day = d.getUTCDay();
@@ -63,6 +64,9 @@ function due(d) {
   const out = [];
   if (hm === '04:23') out.push(['leads.yml', null]);
   if (TICKS.includes(hm)) out.push(['daily.yml', { job: 'tick' }]);
+  // 30 Nov 2026 Threads relationship circle, every day: read posts 12:50, the writer routine plans at 13:13, touches at 15:20 and 18:40.
+  if (hm === '12:50') out.push(['circle.yml', { job: 'read', limit: '12', dry_run: 'false' }]);
+  if (CIRCLE_ACT.includes(hm)) out.push(['circle.yml', { job: 'act', limit: '6', dry_run: 'false' }]);
   if (day === 0 || day === 6) return out;
   if (hm === '12:35') out.push(['daily.yml', { job: 'sync' }]);
   if (hm === '22:45') out.push(['daily.yml', { job: 'summary' }]);
@@ -70,7 +74,21 @@ function due(d) {
   return out;
 }
 
+// 26 Nov 2026 (Ayo: "why the fuck was it skipped? fix it"): GitHub's own schedule skipped the posting jobs as well
+// (autopost feed ran 1 of 5 timed slots, cards 0 of 1, billio-videos pipeline 0 of 1). This clock starts them now, at the
+// same minutes their yml schedules used; those schedules are removed so nothing runs twice. Every day of the week.
+function others(d) {
+  const h = d.getUTCHours(), m = d.getUTCMinutes(), out = [];
+  if (m === 23 && h % 3 === 1) out.push(['Ayo-Billionaire/autopost', 'feed.yml']);
+  if (m === 41 && h % 3 === 2) out.push(['Ayo-Billionaire/autopost', 'cards.yml']);
+  // The clock always starts it; the video lane pauses itself with the STOP file in billio-data (plan.py exits on it).
+  if (m === 23) out.push(['Ayo-Billionaire/billio-videos', 'pipeline.yml']);
+  if (m === 41 && h === 2 && d.getUTCDay() === 0) out.push(['Ayo-Billionaire/billio-videos', 'pictures.yml']);
+  return out;
+}
+
 async function tick(env, when) {
+  for (const [repo, wf] of others(new Date(when))) await dispatch(env, wf, {}, repo);
   for (const [wf, inputs] of due(new Date(when))) {
     if (wf === 'send.yml') {
       const busy = await activeRuns(env, 'send.yml');
@@ -88,9 +106,10 @@ export default {
     const u = new URL(req.url);
     if (u.pathname === '/next') {
       const now = new Date(); const list = [];
-      for (let m = 0; m < 60 * 24 * 3 && list.length < 5; m++) {
+      for (let m = 0; m < 60 * 24 * 3 && list.length < 12; m++) {
         const d = new Date(Math.ceil(now.getTime() / 60000) * 60000 + m * 60000);
         for (const [wf] of due(d)) list.push(`${d.toISOString().slice(0, 16)}Z ${wf}`);
+        for (const [repo, wf] of others(d)) list.push(`${d.toISOString().slice(0, 16)}Z ${repo.split('/')[1]} ${wf}`);
       }
       return new Response(list.join('\n'));
     }

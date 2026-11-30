@@ -1,0 +1,346 @@
+"""Relationship Circle on Threads (30 Nov 2026). Two jobs, both through the phone exit node with the saved login:
+  read : for coaches due today or tomorrow, save their newest own posts and any signal back (follows you, activity
+         mentions) to their Airtable row, so the writer routine can plan the next touch.
+  act  : carry out each row's `Plan today` (like / comment / follow), confirm each on the page, log it, set the next date.
+Usage: python circle.py read|act [--limit N] [--dry-run]
+Public repo: names and texts only go to run.log, which is encrypted; PUBLIC: lines carry counts."""
+import argparse, json, os, random, re, subprocess, sys, tempfile, time, datetime as dt
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+sys.path.insert(0, os.path.join(ROOT, 'dmsender'))
+from common import STATE, state_key, load, _at, now, today, commit  # noqa: E402
+
+ME = 'ayo_deshina'
+LIVE_STAGES = {'Warming', 'Talking', 'Conversation'}
+STOP_TEXT = re.compile(r"try again later|we restrict certain activity|action blocked|temporarily blocked|we limit how often|"
+                       r"your account has been (locked|disabled|suspended)|confirm it.s you|help us confirm|suspicious", re.I)
+SHOTS = os.path.join(ROOT, 'shots')
+os.makedirs(SHOTS, exist_ok=True)
+
+
+class Stop(Exception):
+    pass
+
+
+class NoLogin(Exception):
+    """The runner browser has no Threads login yet (owner runs login_once.py once)."""
+
+
+def conf():
+    """Base and table ids live encrypted in state/circle.enc (public repo)."""
+    c = load('circle', None)
+    if not c:
+        raise SystemExit('state/circle.enc missing')
+    return c
+
+
+def table_path():
+    c = conf()
+    return f"{c['base']}/{c['table']}"
+
+
+def rows():
+    out, off = [], None
+    while True:
+        q = {'pageSize': 100}
+        if off:
+            q['offset'] = off
+        res = _at('GET', table_path(), query=q)
+        out += res['records']
+        off = res.get('offset')
+        if not off:
+            return out
+
+
+def patch(updates):
+    """updates: list of (record_id, fields). Batches of 10 = one API call each."""
+    for i in range(0, len(updates), 10):
+        chunk = [{'id': rid, 'fields': f} for rid, f in updates[i:i + 10]]
+        _at('PATCH', table_path(), {'records': chunk, 'typecast': True})
+
+
+def handle_of(f):
+    m = re.search(r'threads\.com/@([^/?#]+)', f.get('Threads', ''))
+    return m.group(1) if m else None
+
+
+def due(f, days_ahead=0):
+    nt = f.get('Next touch')
+    return nt and nt <= (now().date() + dt.timedelta(days=days_ahead)).isoformat()
+
+
+# ---------- browser ----------
+
+def browser(p):
+    from send import ua_for
+    launch = {'headless': True, 'args': ['--disable-blink-features=AutomationControlled']}
+    if os.environ.get('DM_PROXY'):
+        launch['proxy'] = {'server': os.environ['DM_PROXY']}
+    br = p.chromium.launch(**launch)
+    enc = os.path.join(STATE, 'browser.enc')
+    saved = json.loads(state_key().decrypt(open(enc, 'rb').read()))
+    if not any(c['domain'].lstrip('.') == 'threads.com' and c['name'] in ('ds_user_id', 'sessionid') for c in saved.get('cookies', [])):
+        br.close()
+        raise NoLogin()
+    ctx = br.new_context(user_agent=ua_for(br), viewport={'width': 1440, 'height': 900}, locale='en-US', storage_state=saved)
+
+    def keep():
+        with open(enc, 'wb') as fh:
+            fh.write(state_key().encrypt(json.dumps(ctx.storage_state()).encode()))
+    return br, ctx, keep
+
+
+def check_page(page):
+    txt = page.inner_text('body')[:3000]
+    if STOP_TEXT.search(txt) or re.search(r'/login|/challenge|/checkpoint', page.url):
+        shot(page, 'stop')
+        raise Stop('Threads shows a block or login: ' + page.url)
+    if re.search(r'Continue with Instagram|Log in or sign up for Threads', txt):
+        shot(page, 'loggedout')
+        raise Stop('Threads is logged out in the runner browser')
+
+
+def shot(page, name):
+    try:
+        page.screenshot(path=os.path.join(SHOTS, f'{now():%H%M%S}-{name}.png'))
+    except Exception:
+        pass
+
+
+def goto(page, url, wait_time=True):
+    page.goto(url, wait_until='domcontentloaded', timeout=60000)
+    if wait_time:
+        try:
+            page.wait_for_selector('time', timeout=15000)
+        except Exception:
+            pass
+    page.wait_for_timeout(1500)
+    check_page(page)
+
+
+JS_POSTS = """(h) => {
+  const ps = [...document.querySelectorAll('time')].map(t => { const a = t.closest('a');
+    return {at: t.getAttribute('datetime'), href: a ? a.getAttribute('href') : null}; })
+    .filter(p => p.href && p.href.startsWith('/@' + h + '/post/') && !p.href.includes('/media'));
+  const seen = new Set(); const out = [];
+  ps.sort((a, b) => b.at.localeCompare(a.at));
+  for (const p of ps) { if (!seen.has(p.href)) { seen.add(p.href); out.push(p); } }
+  return out; }"""
+
+
+def post_text(page):
+    txt = page.inner_text('body')
+    i = txt.find('Thread')
+    j = txt.find('Reply to ', i)
+    body = txt[i:j if j > 0 else i + 900]
+    body = re.sub(r'\n+', ' | ', body)
+    return body[:700]
+
+
+# ---------- read ----------
+
+def run_read(a):
+    from playwright.sync_api import sync_playwright
+    recs = [r for r in rows() if r['fields'].get('Stage') in LIVE_STAGES and due(r['fields'], 1)]
+    recs = recs[:a.limit]
+    print(f'PUBLIC: read {len(recs)} coaches')
+    if a.dry_run or not recs:
+        for r in recs:
+            print('DRY read', handle_of(r['fields']))
+        return
+    updates = []
+    with sync_playwright() as p:
+        br, ctx, keep = browser(p)
+        page = ctx.new_page()
+        try:
+            goto(page, 'https://www.threads.com/activity', wait_time=False)
+            page.wait_for_timeout(3000)
+            activity = page.inner_text('body')
+            for r in recs:
+                f, h = r['fields'], handle_of(r['fields'])
+                if not h:
+                    continue
+                goto(page, f'https://www.threads.com/@{h}')
+                head = page.inner_text('body')[:1500]
+                posts = page.evaluate(JS_POSTS, h)[:3]
+                full = []
+                for ps in posts:
+                    goto(page, 'https://www.threads.com' + ps['href'])
+                    full.append({'href': ps['href'], 'at': ps['at'], 'text': post_text(page)})
+                    page.wait_for_timeout(random.randint(1500, 4000))
+                fields = {'Latest posts': json.dumps({'read_at': now().isoformat(timespec='minutes'), 'posts': full}, ensure_ascii=False)}
+                sig = f.get('Signals log', '')
+                new = []
+                if 'Follows you' in head and 'follows you' not in sig:
+                    new.append('follows you back')
+                if h in activity:
+                    k = activity.find(h)
+                    snippet = re.sub(r'\s+', ' ', activity[max(0, k - 20):k + 160])
+                    if snippet[:60] not in sig:
+                        new.append('activity: ' + snippet)
+                if new:
+                    fields['Signals log'] = (sig + '\n' + '\n'.join(f'{today()} {x}' for x in new)).strip()
+                    fields['Signals back'] = int(f.get('Signals back') or 0) + len(new)
+                    if f.get('Stage') == 'Warming':
+                        fields['Stage'] = 'Talking'
+                updates.append((r['id'], fields))
+                print('READ', h, len(full), 'posts', 'signals', new)
+                page.wait_for_timeout(random.randint(3000, 8000))
+        finally:
+            keep()
+            br.close()
+            commit('circle read')
+    patch(updates)
+    print(f'PUBLIC: saved {len(updates)} rows')
+
+
+# ---------- act ----------
+
+def gate_ok(handle, their, reply):
+    """Same gate as every hand written comment: ~/.claude/skills/replies/reply_gate.py, copied to circle/."""
+    with tempfile.NamedTemporaryFile('w', suffix='.json', delete=False) as fh:
+        json.dump([{'platform': 'threads', 'who': handle, 'their': their, 'reply': reply, 'question_reason': ''}], fh)
+    res = subprocess.run([sys.executable, os.path.join(HERE, 'reply_gate.py'), fh.name], capture_output=True, text=True)
+    print('GATE', res.stdout.strip()[-300:])
+    return res.returncode == 0
+
+
+def like(page, href):
+    goto(page, 'https://www.threads.com' + href)
+    if page.locator('svg:has(title:text-is("Unlike"))').count():
+        return 'already liked'
+    # Same script that liked 10 posts in Chrome on 30 Nov: the first Like icon on a post page is the main post.
+    page.evaluate("""() => { const s = [...document.querySelectorAll('svg')].find(x => x.querySelector('title')?.textContent === 'Like');
+        const b = s && s.closest('[role=button]'); if (b) b.click(); return !!b; }""")
+    page.wait_for_timeout(2000)
+    if not page.locator('svg:has(title:text-is("Unlike"))').count():
+        shot(page, 'likefail')
+        raise RuntimeError('like did not register')
+    return 'liked'
+
+
+def comment(page, href, text):
+    goto(page, 'https://www.threads.com' + href)
+    if ME in page.inner_text('body') and text[:30] in page.inner_text('body'):
+        return 'already commented'
+    box = page.locator('[contenteditable="true"]').last
+    box.scroll_into_view_if_needed()
+    box.click()
+    page.wait_for_timeout(600)
+    page.keyboard.type(text, delay=random.randint(35, 90))
+    page.wait_for_timeout(800)
+    # The send arrow sits in the reply box: the nearest button around the box whose icon title is "Reply" (read 30 Nov).
+    sent = page.evaluate("""() => { const box = [...document.querySelectorAll('[contenteditable=true]')].pop(); let c = box;
+        for (let k = 0; k < 8 && c; k++) { c = c.parentElement;
+          const b = [...c.querySelectorAll('[role=button]')].find(x => [...x.querySelectorAll('svg title')].some(t => t.textContent === 'Reply'));
+          if (b) { b.click(); return true; } } return false; }""")
+    if not sent:
+        shot(page, 'nosend')
+        raise RuntimeError('send button not found')
+    page.wait_for_timeout(5000)
+    page.reload(wait_until='domcontentloaded')
+    page.wait_for_timeout(4000)
+    page.mouse.wheel(0, 4000)
+    page.wait_for_timeout(2000)
+    if text[:30] not in page.inner_text('body'):
+        shot(page, 'commentfail')
+        raise RuntimeError('comment not visible after posting')
+    return 'commented'
+
+
+def follow(page, h):
+    goto(page, f'https://www.threads.com/@{h}')
+    btns = page.locator('[role="button"]')
+    texts = [t.strip() for t in btns.all_inner_texts()[:12]]
+    if 'Following' in texts:
+        return 'already following'
+    page.locator('[role="button"]', has_text=re.compile(r'^Follow$')).first.click()
+    page.wait_for_timeout(2500)
+    page.reload(wait_until='domcontentloaded')
+    page.wait_for_timeout(3500)
+    if 'Following' not in [t.strip() for t in page.locator('[role="button"]').all_inner_texts()[:12]]:
+        shot(page, 'followfail')
+        raise RuntimeError('follow did not register')
+    return 'followed'
+
+
+def run_act(a):
+    from playwright.sync_api import sync_playwright
+    recs = [r for r in rows() if r['fields'].get('Plan today') and r['fields'].get('Stage') in LIVE_STAGES and due(r['fields'])]
+    random.shuffle(recs)
+    recs = recs[:a.limit]
+    print(f'PUBLIC: act {len(recs)} coaches')
+    if a.dry_run or not recs:
+        for r in recs:
+            print('DRY act', handle_of(r['fields']), r['fields']['Plan today'][:300])
+        return
+    done = 0
+    with sync_playwright() as p:
+        br, ctx, keep = browser(p)
+        page = ctx.new_page()
+        try:
+            for n, r in enumerate(recs):
+                f, h = r['fields'], handle_of(r['fields'])
+                try:
+                    plan = json.loads(f['Plan today'])
+                except Exception:
+                    print('BAD PLAN', h)
+                    continue
+                lines = []
+                try:
+                    for act in plan.get('actions', []):
+                        kind = act.get('type')
+                        if kind == 'like':
+                            lines.append(f"{like(page, act['href'])} {act['href']}")
+                        elif kind == 'comment':
+                            if not gate_ok(h, act.get('their', ''), act['text']):
+                                lines.append(f"comment REFUSED by gate on {act['href']}")
+                                continue
+                            lines.append(f"{comment(page, act['href'], act['text'])} on {act['href']}: '{act['text']}'")
+                        elif kind == 'follow':
+                            lines.append(follow(page, h))
+                        page.wait_for_timeout(random.randint(4000, 12000))
+                except Stop:
+                    raise
+                except Exception as e:
+                    lines.append(f'FAILED: {e}')
+                tday = now().date()
+                fields = {'Touch log': (f.get('Touch log', '') + '\n' + f"{tday} " + '; '.join(lines) + ' (cloud)').strip(),
+                          'Touches': int(f.get('Touches') or 0) + (0 if all(l.startswith('FAILED') for l in lines) else 1),
+                          'Last touch': tday.isoformat(),
+                          'Next touch': (tday + dt.timedelta(days=int(plan.get('next_days', 3)))).isoformat(),
+                          'Plan today': ''}
+                if plan.get('next_move'):
+                    fields['Next move'] = plan['next_move']
+                patch([(r['id'], fields)])
+                done += 1
+                print('ACT', h, lines)
+                if n < len(recs) - 1:
+                    time.sleep(random.randint(70, 200))
+        finally:
+            keep()
+            br.close()
+            commit('circle act')
+    print(f'PUBLIC: acted on {done}')
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('job', choices=['read', 'act'])
+    ap.add_argument('--limit', type=int, default=12)
+    ap.add_argument('--dry-run', action='store_true')
+    a = ap.parse_args()
+    try:
+        (run_read if a.job == 'read' else run_act)(a)
+    except NoLogin:
+        print('PUBLIC: waiting for Threads login (run login_once.py once on the Mac)')
+        return
+    except Stop as e:
+        print('STOP', e)
+        print('PUBLIC: stopped by a Threads block or login')
+        sys.exit(3)
+
+
+if __name__ == '__main__':
+    main()

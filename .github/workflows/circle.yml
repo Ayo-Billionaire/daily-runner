@@ -1,0 +1,104 @@
+name: circle
+on:
+  # Started by the Cloudflare Worker clock (clock/worker.js) at the slots in config.json.
+  workflow_dispatch:
+    inputs:
+      runner: { description: 'machine label', default: '' }
+      job: { description: 'read or act', default: 'read' }
+      limit: { description: 'How many coaches this run', default: '12' }
+      dry_run: { description: 'true = list only, touch nothing', default: 'false' }
+permissions:
+  contents: write
+concurrency:
+  group: runner
+  cancel-in-progress: false
+defaults:
+  run:
+    shell: bash
+jobs:
+  circle:
+    # PUBLIC REPO: the log shows only lines starting PUBLIC: (counts). The full log and screenshots
+    # go into private.enc, encrypted with STATE_KEY. Never echo names, links or config here.
+    runs-on: ${{ inputs.runner || vars.RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 40  # Relationship Circle on Threads (30 Nov 2026)
+    env:
+      AIRTABLE_TOKEN: ${{ secrets.AIRTABLE_TOKEN }}
+      RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+      STATE_KEY: ${{ secrets.STATE_KEY }}
+      PRIVATE_CONFIG: ${{ secrets.PRIVATE_CONFIG }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: main }  # a queued run must start from the LATEST state, not the commit it was dispatched on
+      - run: git config user.name "runner" && git config user.email "runner@users.noreply.github.com"
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12', cache: 'pip' }
+      - uses: actions/cache@v4
+        with: { path: ~/.cache/ms-playwright, key: pw-1.60.0-chromium }
+      - run: (pip install -q -r requirements.txt && python -m playwright install --with-deps chromium) > /tmp/setup.log 2>&1 || { tail -5 /tmp/setup.log; exit 1; }
+      - name: Cache Tailscale
+        if: ${{ inputs.dry_run != 'true' }}
+        uses: actions/cache@v4
+        with: { path: ts-pkg, key: tailscale-1.104.7-amd64 }
+      - name: Connect through the exit node
+        if: ${{ inputs.dry_run != 'true' }}
+        env:
+          TS_AUTHKEY: ${{ secrets.TS_AUTHKEY }}
+        run: |
+          set -e
+          EXIT=$(python3 -c "import json,os;print(json.loads(os.environ['PRIVATE_CONFIG'])['exit_node'])")
+          WANT=$(python3 -c "import json,os;print(json.loads(os.environ['PRIVATE_CONFIG'])['exit_country'])")
+          echo "::add-mask::$EXIT"
+          V=tailscale_1.104.7_amd64.tgz
+          mkdir -p ts-pkg
+          [ -s "ts-pkg/$V" ] || curl -fsSL --retry 6 --retry-delay 20 --retry-all-errors -o "ts-pkg/$V" "https://pkgs.tailscale.com/stable/$V"
+          tar xzf "ts-pkg/$V"
+          D="$PWD/${V%.tgz}"
+          "$D/tailscaled" --tun=userspace-networking --socks5-server=localhost:1055 --state=mem: --socket=/tmp/ts.sock > /tmp/tailscaled.log 2>&1 &
+          sleep 4
+          # 28 Nov: the phone link drops now and then (15 of 20 runs failed here on 26 Nov). Try 3 times over about 2 minutes,
+          # and keep the Tailscale logs in the encrypted run log so the next failure shows its cause.
+          OK=""
+          for TRY in 1 2 3; do
+            "$D/tailscale" --socket=/tmp/ts.sock up --authkey="$TS_AUTHKEY" --hostname=runner-gh --exit-node="$EXIT" --reset > /tmp/tsup.log 2>&1 || echo "tailscale up failed (try $TRY)"
+            sleep 6
+            GOT=""
+            for U in "https://api.country.is|country" "https://ipinfo.io/json|country" "https://ipapi.co/json/|country_code" "http://ip-api.com/json/|countryCode"; do
+              URL="${U%%|*}"; KEY="${U##*|}"
+              GOT=$(curl -fsS --max-time 20 --socks5-hostname localhost:1055 "$URL" 2>/dev/null | python3 -c "import sys,json;print(json.load(sys.stdin).get('$KEY',''))" 2>/dev/null || true)
+              [ -n "$GOT" ] && break
+            done
+            case "$GOT" in "$WANT"*) OK=1; echo "exit node OK (try $TRY)"; break;; esac
+            echo "NOT through the exit node yet (try $TRY)"
+            if [ "$TRY" -lt 3 ]; then sleep 30; fi
+          done
+          if [ -z "$OK" ]; then
+            { echo "== tsup.log"; cat /tmp/tsup.log; echo "== tailscale status"; "$D/tailscale" --socket=/tmp/ts.sock status 2>&1; echo "== netcheck"; "$D/tailscale" --socket=/tmp/ts.sock netcheck 2>&1; echo "== tailscaled.log (last 80)"; tail -80 /tmp/tailscaled.log; } > run.log 2>&1 || true
+            exit 1
+          fi
+          { "$D/tailscale" --socket=/tmp/ts.sock ping -c 3 "$EXIT" || true; } > /tmp/tsping.log 2>&1
+          echo "DM_PROXY=socks5://localhost:1055" >> "$GITHUB_ENV"
+      - name: Circle
+        working-directory: circle
+        run: |
+          case "${{ inputs.job }}" in read|act) ;; *) echo "bad job"; exit 1;; esac
+          ARGS="${{ inputs.job }} --limit ${{ inputs.limit }}"
+          [ "${{ inputs.dry_run }}" = "true" ] && ARGS="$ARGS --dry-run"
+          cat /tmp/tsping.log > ../run.log 2>/dev/null || true
+          set +e
+          python circle.py $ARGS >> ../run.log 2>&1
+          RC=$?
+          set -e
+          grep '^PUBLIC:' ../run.log || true
+          exit $RC
+      - name: Encrypt log and screenshots
+        if: always()
+        working-directory: dmsender
+        run: python pack.py > /dev/null 2>&1 || echo "pack failed"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: private, path: private.enc, if-no-files-found: ignore, retention-days: 7 }
+      - name: Email on any failure
+        if: failure()
+        working-directory: dmsender
+        run: |
+          python3 -c "from common import email, run_link; email('Threads circle ERROR: ${{ inputs.job }} run failed', 'A Threads relationship circle run failed (exit 3 = Threads showed a login or block). Full log is in the encrypted artifact (private.enc). Run: ' + run_link())" > /dev/null 2>&1
