@@ -67,6 +67,9 @@ function due(d) {
   // 30 Nov 2026 Threads relationship circle, every day: read posts 12:50, the writer routine plans at 13:13, touches at 15:20 and 18:40.
   if (hm === '12:50') out.push(['circle.yml', { job: 'read', limit: '12', dry_run: 'false' }]);
   if (CIRCLE_ACT.includes(hm)) out.push(['circle.yml', { job: 'act', limit: '6', dry_run: 'false' }]);
+  // 1 Dec 2026 (Ayo: "how will you remember to do it if i am not available?"): read-only check of every touch logged today,
+  // after the 18:40 act; emails Ayo the result every day, problems first.
+  if (hm === '19:30') out.push(['circle.yml', { job: 'check', limit: '12', dry_run: 'false' }]);
   if (day === 0 || day === 6) return out;
   if (hm === '12:35') out.push(['daily.yml', { job: 'sync' }]);
   if (hm === '22:45') out.push(['daily.yml', { job: 'summary' }]);

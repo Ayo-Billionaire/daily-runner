@@ -403,14 +403,23 @@ def run_check(a):
     text must NOT be found, and the follow button must match the log. Exit 1 on any mismatch."""
     from playwright.sync_api import sync_playwright
     day = a.day or now().date().isoformat()
-    recs = [r for r in rows() if r['fields'].get('Last touch') == day]
+    every = rows()
+    recs = [r for r in every if r['fields'].get('Last touch') == day]
     print(f'PUBLIC: check {len(recs)} coaches touched {day}')
     ok = bad = 0
+    report = []
 
     def res(good, what):
         nonlocal ok, bad
         ok, bad = ok + good, bad + (not good)
-        print('PASS' if good else 'MISMATCH', what)
+        line = ('PASS ' if good else 'MISMATCH ') + what
+        print(line)
+        report.append(line)
+    # 1 Dec: a coach due today that the act runs never touched (phone offline, run cancelled) is a mismatch too.
+    for r in every:
+        f = r['fields']
+        if f.get('Stage') in LIVE_STAGES and f.get('Next touch') and f['Next touch'] <= day and f.get('Last touch') != day:
+            res(False, f"due {f['Next touch']} but NOT touched today: {handle_of(f)} (plan {'ready' if f.get('Plan today') else 'missing'})")
     with sync_playwright() as p:
         br, ctx, keep = browser(p)
         page = ctx.new_page()
@@ -437,7 +446,14 @@ def run_check(a):
             keep()
             br.close()
     print(f'PUBLIC: check passed {ok}, mismatched {bad}')
-    if bad:
+    if a.no_email:
+        sys.exit(1 if bad else 0)
+    from common import email, run_link
+    subj = (f'Threads circle check {day}: {bad} PROBLEM(S), {ok} passed' if bad
+            else f'Threads circle check {day}: all {ok} passed ({len(recs)} coaches touched)')
+    body = ('Daily read-only check of every touch the circle logged today, read back on Threads.\n\n'
+            + '\n'.join(sorted(report, key=lambda l: not l.startswith('MISMATCH'))) + '\n\nRun: ' + run_link())
+    if not email(subj, body):
         sys.exit(1)
 
 
@@ -445,6 +461,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('job', choices=['read', 'act', 'check'])
     ap.add_argument('--day', default='')
+    ap.add_argument('--no-email', action='store_true')
     ap.add_argument('--limit', type=int, default=12)
     ap.add_argument('--dry-run', action='store_true')
     a = ap.parse_args()
