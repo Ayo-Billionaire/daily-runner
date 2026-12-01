@@ -168,6 +168,7 @@ def post_text(page):
 def run_read(a):
     from playwright.sync_api import sync_playwright
     recs = [r for r in rows() if r['fields'].get('Stage') in LIVE_STAGES and due(r['fields'], 1)]
+    recs.sort(key=lambda r: r['fields'].get('Next touch', ''))  # 1 Dec: due today first, so tomorrow's rows never crowd them out
     recs = recs[:a.limit]
     print(f'PUBLIC: read {len(recs)} coaches')
     if a.dry_run or not recs:
