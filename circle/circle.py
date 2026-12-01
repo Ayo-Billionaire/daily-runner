@@ -277,20 +277,32 @@ def comment(page, href, text):
     return 'commented'
 
 
+def follow_state(page):
+    """First Follow/Following button on a profile page is the header one (checked 30 Nov). Waits up to 12 s for it."""
+    for _ in range(12):
+        t = page.evaluate("""() => { const b = [...document.querySelectorAll('[role=button]')].map(e => e.innerText.trim())
+            .find(t => t === 'Follow' || t === 'Following' || t === 'Follow back'); return b || null; }""")
+        if t:
+            return t
+        page.wait_for_timeout(1000)
+    return None
+
+
 def follow(page, h):
     goto(page, f'https://www.threads.com/@{h}')
-    btns = page.locator('[role="button"]')
-    texts = [t.strip() for t in btns.all_inner_texts()[:12]]
-    if 'Following' in texts:
+    if follow_state(page) == 'Following':
         return 'already following'
-    page.locator('[role="button"]', has_text=re.compile(r'^Follow$')).first.click()
-    page.wait_for_timeout(2500)
+    page.locator('[role="button"]', has_text=re.compile(r'^Follow( back)?$')).first.click()
+    page.wait_for_timeout(3000)
+    if follow_state(page) == 'Following':
+        return 'followed'
+    # 30 Nov: two follows were reported failed but showed Following on the profile: re-read after a reload.
     page.reload(wait_until='domcontentloaded')
-    page.wait_for_timeout(3500)
-    if 'Following' not in [t.strip() for t in page.locator('[role="button"]').all_inner_texts()[:12]]:
-        shot(page, 'followfail')
-        raise RuntimeError('follow did not register')
-    return 'followed'
+    page.wait_for_timeout(4000)
+    if follow_state(page) == 'Following':
+        return 'followed'
+    shot(page, 'followfail')
+    raise RuntimeError('follow did not register')
 
 
 def run_act(a):
