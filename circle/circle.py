@@ -397,14 +397,59 @@ def run_act(a):
     print(f'PUBLIC: acted on {done}')
 
 
+def run_check(a):
+    """READ ONLY test (1 Dec): replays the detectors on every touch logged today, clicks nothing.
+    Each logged like must show Unlike, each logged comment must be found by my_reply_exists, a made-up
+    text must NOT be found, and the follow button must match the log. Exit 1 on any mismatch."""
+    from playwright.sync_api import sync_playwright
+    day = a.day or now().date().isoformat()
+    recs = [r for r in rows() if r['fields'].get('Last touch') == day]
+    print(f'PUBLIC: check {len(recs)} coaches touched {day}')
+    ok = bad = 0
+
+    def res(good, what):
+        nonlocal ok, bad
+        ok, bad = ok + good, bad + (not good)
+        print('PASS' if good else 'MISMATCH', what)
+    with sync_playwright() as p:
+        br, ctx, keep = browser(p)
+        page = ctx.new_page()
+        try:
+            fake_done = False
+            for r in recs:
+                f, h = r['fields'], handle_of(r['fields'])
+                line = [l for l in f.get('Touch log', '').splitlines() if l.startswith(day)][-1]
+                for href in re.findall(r"liked (/@[^\s;]+)", line):
+                    goto(page, 'https://www.threads.com' + href)
+                    res(has_icon(page, 'Unlike'), f'like {h} {href}')
+                for href, text in re.findall(r"commented on (/@\S+?): '(.+?)'", line):
+                    goto(page, 'https://www.threads.com' + href)
+                    res(my_reply_exists(page, text), f'comment found {h} {href}')
+                    if not fake_done:
+                        goto(page, 'https://www.threads.com' + href)
+                        res(not my_reply_exists(page, 'Zebra lighthouse marmalade test sentence never posted'), 'made-up text NOT found')
+                        fake_done = True
+                goto(page, f'https://www.threads.com/@{h}')
+                want = 'Following' if re.search(r'\bfollowed\b|already following', line) else 'Follow'
+                got = follow_state(page)
+                res(got == want, f'follow {h} want {want} got {got}')
+        finally:
+            keep()
+            br.close()
+    print(f'PUBLIC: check passed {ok}, mismatched {bad}')
+    if bad:
+        sys.exit(1)
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('job', choices=['read', 'act'])
+    ap.add_argument('job', choices=['read', 'act', 'check'])
+    ap.add_argument('--day', default='')
     ap.add_argument('--limit', type=int, default=12)
     ap.add_argument('--dry-run', action='store_true')
     a = ap.parse_args()
     try:
-        (run_read if a.job == 'read' else run_act)(a)
+        {'read': run_read, 'act': run_act, 'check': run_check}[a.job](a)
     except NoLogin:
         print('PUBLIC: waiting for Threads login (run login_once.py once on the Mac)')
         return

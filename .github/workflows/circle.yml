@@ -80,7 +80,7 @@ jobs:
       - name: Circle
         working-directory: circle
         run: |
-          case "${{ inputs.job }}" in read|act) ;; *) echo "bad job"; exit 1;; esac
+          case "${{ inputs.job }}" in read|act|check) ;; *) echo "bad job"; exit 1;; esac
           ARGS="${{ inputs.job }} --limit ${{ inputs.limit }}"
           [ "${{ inputs.dry_run }}" = "true" ] && ARGS="$ARGS --dry-run"
           cat /tmp/tsping.log > ../run.log 2>/dev/null || true
