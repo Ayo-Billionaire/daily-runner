@@ -248,10 +248,34 @@ def like(page, href):
     raise RuntimeError('like did not register')
 
 
+def _norm(s):
+    return re.sub(r'\s+', ' ', s.replace('’', "'")).lower()
+
+
+def my_reply_exists(page, text):
+    """1 Dec: two live comments were missed on the post page in the cloud browser (replies not rendered).
+    Our own Replies tab lists every reply we made, newest first: check there too."""
+    key = _norm(text[:40])
+    if key in _norm(page.inner_text('body')):
+        return True
+    try:
+        page.goto(f'https://www.threads.com/@{ME}/replies', wait_until='domcontentloaded', timeout=60000)
+        page.wait_for_timeout(5000)
+        for _ in range(4):
+            if key in _norm(page.inner_text('body')):
+                return True
+            page.mouse.wheel(0, 2500)
+            page.wait_for_timeout(1500)
+    except Exception:
+        pass
+    return False
+
+
 def comment(page, href, text):
     goto(page, 'https://www.threads.com' + href)
-    if ME in page.inner_text('body') and text[:30] in page.inner_text('body'):
+    if my_reply_exists(page, text):
         return 'already commented'
+    goto(page, 'https://www.threads.com' + href)
     box = page.locator('[contenteditable="true"]').last
     box.scroll_into_view_if_needed()
     box.click()
@@ -273,7 +297,7 @@ def comment(page, href, text):
     page.wait_for_timeout(4000)
     page.mouse.wheel(0, 4000)
     page.wait_for_timeout(2000)
-    if text[:30] not in page.inner_text('body'):
+    if not my_reply_exists(page, text):
         shot(page, 'commentfail')
         raise RuntimeError('comment not visible after posting')
     return 'commented'
@@ -330,9 +354,10 @@ def run_act(a):
                     print('BAD PLAN', h)
                     continue
                 lines = []
-                try:
-                    for act in plan.get('actions', []):
-                        kind = act.get('type')
+                # 1 Dec: each action stands alone, so a failed comment no longer skips the follow after it.
+                for act in plan.get('actions', []):
+                    kind = act.get('type')
+                    try:
                         if kind == 'like':
                             lines.append(f"{like(page, act['href'])} {act['href']}")
                         elif kind == 'comment':
@@ -342,11 +367,11 @@ def run_act(a):
                             lines.append(f"{comment(page, act['href'], act['text'])} on {act['href']}: '{act['text']}'")
                         elif kind == 'follow':
                             lines.append(follow(page, h))
-                        page.wait_for_timeout(random.randint(4000, 12000))
-                except Stop:
-                    raise
-                except Exception as e:
-                    lines.append(f'FAILED: {e}')
+                    except Stop:
+                        raise
+                    except Exception as e:
+                        lines.append(f'FAILED {kind}: {e}')
+                    page.wait_for_timeout(random.randint(4000, 12000))
                 tday = now().date()
                 if lines and all(l.startswith('FAILED') for l in lines):
                     # Nothing happened on Threads: keep the plan and the date so the next run retries it.
