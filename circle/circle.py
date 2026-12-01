@@ -14,7 +14,8 @@ from common import STATE, state_key, load, _at, now, today, commit  # noqa: E402
 ME = 'ayo_deshina'
 LIVE_STAGES = {'Warming', 'Talking', 'Conversation'}
 STOP_TEXT = re.compile(r"try again later|we restrict certain activity|action blocked|temporarily blocked|we limit how often|"
-                       r"your account has been (locked|disabled|suspended)|confirm it.s you|help us confirm|suspicious", re.I)
+                       r"your account has been (locked|disabled|suspended)|confirm it.s you|help us confirm|suspicious (activity|login)", re.I)
+# 1 Dec: bare "suspicious" stopped a read on a coach's post ("spaciousness can feel suspicious"); keep phrases specific.
 SHOTS = os.path.join(ROOT, 'shots')
 os.makedirs(SHOTS, exist_ok=True)
 
