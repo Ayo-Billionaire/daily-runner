@@ -177,11 +177,42 @@ def social_base(u, host):
 
 # ---------------- site check ----------------
 def get(u):
+    # 2 Dec 2026: the 07:22 run hung 75 minutes in the site check; timeout=6 covers each socket read, not the page, so a server that
+    # trickles bytes held a thread forever. Read in chunks and give up after 15 s in total.
     try:
+        t0 = time.time()
         r = urllib.request.urlopen(urllib.request.Request(u, headers={'User-Agent': UA}), timeout=6, context=CTX)
-        return r.read(700000).decode('utf-8', 'ignore')
+        buf = b''
+        while len(buf) < 700000:
+            if time.time() - t0 > 15:
+                return ''
+            ch = r.read1(65536)   # read1 returns what has arrived; read(n) would wait for all n bytes
+            if not ch:
+                break
+            buf += ch
+        return buf.decode('utf-8', 'ignore')
     except Exception:
         return ''
+
+
+def bounded_map(fn, items, workers, stop_minute):
+    """Like ex.map, but the phase ends at stop_minute (from the run start) whatever the threads are doing. An unfinished item gives None.
+    Stuck threads are left behind; the run ends with os._exit so they cannot hold it open."""
+    items = list(items)
+    ex = cf.ThreadPoolExecutor(workers)
+    futs = [ex.submit(fn, x) for x in items]
+    left = max(5.0, START + stop_minute * 60 * SCALE - time.time())
+    done, notdone = cf.wait(futs, timeout=left)
+    ex.shutdown(wait=False, cancel_futures=True)
+    if notdone:
+        log('PUBLIC: phase clock reached, unfinished', len(notdone), 'of', len(items))
+    out = []
+    for f in futs:
+        try:
+            out.append(f.result() if f in done else None)
+        except Exception:
+            out.append(None)
+    return out
 
 
 def soc(html, pat, host):
@@ -681,8 +712,7 @@ def harvest(cands, have_dom, have_em, extra=()):
     dirs = json.load(open(p)) + list(extra)
     n = dt.date.today().toordinal()
     pick = [dirs[(n * DIRS_PER_RUN + i) % len(dirs)] for i in range(min(DIRS_PER_RUN, len(dirs)))]
-    with cf.ThreadPoolExecutor(10) as ex:
-        res = list(ex.map(crawl_directory, pick))
+    res = [r or (set(), set()) for r in bounded_map(crawl_directory, pick, 10, DIRS_STOP + 3)]
     sites_all, mails_all = set(), set()
     for s_, m_ in res:
         sites_all |= s_; mails_all |= m_
@@ -960,14 +990,12 @@ def main():
     todo = [c for c in cands.values() if c['type'] in ('ig', 'li') and norm(c['name']) not in have_nm]
     todo.sort(key=lambda c: (bool(c.get('host')), c['type'] != 'ig'))
     todo = [] if over(FC_STOP) else todo[:FC_CAP]
-    with cf.ThreadPoolExecutor(6) as ex:
-        list(ex.map(lambda c: enrich_ig(c) if c['type'] == 'ig' else enrich_li(c), todo))
+    bounded_map(lambda c: enrich_ig(c) if c['type'] == 'ig' else enrich_li(c), todo, 6, FC_STOP + 3)
     log('PUBLIC: firecrawl reads', _fc['n'], 'minute', mins())
 
     # Check each coach's own site for links and a personal email.
-    hosts = {c['host'] for c in cands.values() if c.get('host') and root(c['host']) not in have_dom}
-    with cf.ThreadPoolExecutor(64) as ex:
-        sites = dict(zip(hosts, ex.map(check_site, hosts)))
+    hosts = list({c['host'] for c in cands.values() if c.get('host') and root(c['host']) not in have_dom})
+    sites = dict(zip(hosts, bounded_map(check_site, hosts, 64, SITE_STOP + 4)))
     log('PUBLIC: sites checked', len(hosts), 'readable', sum(1 for v in sites.values() if v), 'minute', mins())
 
     leads, seen_nm = [], set()
@@ -1105,4 +1133,13 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    # os._exit: a thread left stuck by bounded_map must not keep the process (and the 90 minute job) alive after main returns.
+    code = 0
+    try:
+        main()
+    except SystemExit as e:
+        code = e.code if isinstance(e.code, int) else (0 if e.code is None else 1)
+    except BaseException:
+        import traceback; traceback.print_exc(); code = 1
+    sys.stdout.flush(); sys.stderr.flush()
+    os._exit(code)
