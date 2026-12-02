@@ -56,7 +56,11 @@ const SEND = { limit: '10', dry_run: 'false', force: 'false', only: '' };
 // 22 Nov 2026: GitHub's own schedule has never fired on this repo, so the lead finder and the approval tick start here too, every
 // day of the week. Tick slots (UTC): 11:30 lands before the 12:35 DM sync, 17:30 and 21:30 catch the rest of the day.
 const TICKS = ['11:30', '17:30', '21:30'];
-const CIRCLE_ACT = ['15:20', '18:40'];
+// 2 Dec 2026 (Ayo "proceed"): 2 runs x 6 = 12 a day could not cover 13 due on 2 Dec and 17 on 3 Dec. Four runs x 6 = 24 a day.
+// A run keeps its human pace (70 to 200 s between coaches, about 18 min), so more runs, not bigger ones: each slot sits just
+// after a send slot and ends before the next one (13:57/14:26, 15:18/15:44, 16:37/17:06, 18:27/18:51), and clear of the
+// 17:30 tick, so no send or tick is cancelled in the shared "runner" queue.
+const CIRCLE_ACT = ['14:00', '15:20', '16:40', '18:40'];
 
 function due(d) {
   const day = d.getUTCDay();
