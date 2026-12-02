@@ -74,6 +74,15 @@ function due(d) {
   // 1 Dec 2026 (Ayo: "how will you remember to do it if i am not available?"): read-only check of every touch logged today,
   // after the 18:40 act; emails Ayo the result every day, problems first.
   if (hm === '19:30') out.push(['circle.yml', { job: 'check', limit: '12', dry_run: 'false' }]);
+  // 2 Dec 2026 (Ayo: "check the one that suits the criteria and add it"): read-only intake from the lead sheet + Threads search,
+  // max 2 a day and 10 a week; 10:30 is clear of the 04:23 finder and the 11:30 tick.
+  if (hm === '10:30') out.push(['circle.yml', { job: 'intake', limit: '2', dry_run: 'false' }]);
+  // 2 Dec 2026 one-off cloud tests of the finder fix (4e1fb11) and the first real intake, in the only clear window of a weekday:
+  // after the 21:36 send, and intake after the 22:45 summary so it never cancels a waiting summary in the shared queue.
+  if (d.toISOString().slice(0, 10) === '2026-12-02') {
+    if (hm === '21:40') out.push(['leads.yml', null]);
+    if (hm === '23:30') out.push(['circle.yml', { job: 'intake', limit: '2', dry_run: 'false' }]);
+  }
   if (day === 0 || day === 6) return out;
   if (hm === '12:35') out.push(['daily.yml', { job: 'sync' }]);
   if (hm === '22:45') out.push(['daily.yml', { job: 'summary' }]);
