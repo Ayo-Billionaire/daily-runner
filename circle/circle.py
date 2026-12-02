@@ -109,8 +109,27 @@ def shot(page, name):
         pass
 
 
-def goto(page, url, wait_time=True):
-    page.goto(url, wait_until='domcontentloaded', timeout=60000)
+class LinkDown(Exception):
+    """The phone link (Tailscale exit node, SOCKS proxy) failed on every try."""
+
+
+NET_ERR = re.compile(r'net::ERR_(SOCKS|PROXY|CONNECTION|TUNNEL|TIMED_OUT|NETWORK|INTERNET|NAME_NOT_RESOLVED|EMPTY_RESPONSE)')
+
+
+def goto(page, url, wait_time=True, tries=4, pause=20):
+    # 2 Dec 2026: the 1 Dec 19:30 check died on one net::ERR_SOCKS_CONNECTION_FAILED (phone link blip).
+    # A network error is retried (wait 20 s, 40 s, 60 s); only then LinkDown. Opening a page twice clicks nothing.
+    for n in range(1, tries + 1):
+        try:
+            page.goto(url, wait_until='domcontentloaded', timeout=60000)
+            break
+        except Exception as e:
+            if not NET_ERR.search(str(e)) and 'Timeout' not in type(e).__name__:
+                raise
+            print(f'link error on try {n} of {tries}: {str(e).splitlines()[0][:120]}')
+            if n == tries:
+                raise LinkDown(str(e).splitlines()[0][:200])
+            time.sleep(pause * n)
     if wait_time:
         try:
             page.wait_for_selector('time', timeout=15000)
@@ -425,23 +444,32 @@ def run_check(a):
         page = ctx.new_page()
         try:
             fake_done = False
+            downs = 0  # 2 Dec: coaches in a row lost to the phone link; at 2 the rest are listed as not checked
             for r in recs:
                 f, h = r['fields'], handle_of(r['fields'])
+                if downs >= 2:
+                    res(False, f'NOT CHECKED {h}: phone link stayed down')
+                    continue
                 line = [l for l in f.get('Touch log', '').splitlines() if l.startswith(day)][-1]
-                for href in re.findall(r"liked (/@[^\s;]+)", line):
-                    goto(page, 'https://www.threads.com' + href)
-                    res(has_icon(page, 'Unlike'), f'like {h} {href}')
-                for href, text in re.findall(r"commented on (/@\S+?): '(.+?)'", line):
-                    goto(page, 'https://www.threads.com' + href)
-                    res(my_reply_exists(page, text), f'comment found {h} {href}')
-                    if not fake_done:
+                try:
+                    for href in re.findall(r"liked (/@[^\s;]+)", line):
                         goto(page, 'https://www.threads.com' + href)
-                        res(not my_reply_exists(page, 'Zebra lighthouse marmalade test sentence never posted'), 'made-up text NOT found')
-                        fake_done = True
-                goto(page, f'https://www.threads.com/@{h}')
-                want = 'Following' if re.search(r'\bfollowed\b|already following', line) else 'Follow'
-                got = follow_state(page)
-                res(got == want, f'follow {h} want {want} got {got}')
+                        res(has_icon(page, 'Unlike'), f'like {h} {href}')
+                    for href, text in re.findall(r"commented on (/@\S+?): '(.+?)'", line):
+                        goto(page, 'https://www.threads.com' + href)
+                        res(my_reply_exists(page, text), f'comment found {h} {href}')
+                        if not fake_done:
+                            goto(page, 'https://www.threads.com' + href)
+                            res(not my_reply_exists(page, 'Zebra lighthouse marmalade test sentence never posted'), 'made-up text NOT found')
+                            fake_done = True
+                    goto(page, f'https://www.threads.com/@{h}')
+                    want = 'Following' if re.search(r'\bfollowed\b|already following', line) else 'Follow'
+                    got = follow_state(page)
+                    res(got == want, f'follow {h} want {want} got {got}')
+                    downs = 0
+                except LinkDown as e:
+                    downs += 1
+                    res(False, f'NOT CHECKED {h}: phone link dropped ({e})')
         finally:
             keep()
             br.close()
@@ -449,9 +477,15 @@ def run_check(a):
     if a.no_email:
         sys.exit(1 if bad else 0)
     from common import email, run_link
-    subj = (f'Threads circle check {day}: {bad} PROBLEM(S), {ok} passed' if bad
-            else f'Threads circle check {day}: all {ok} passed ({len(recs)} coaches touched)')
-    body = ('Daily read-only check of every touch the circle logged today, read back on Threads.\n\n'
+    notc = sum(1 for l in report if l.startswith('MISMATCH NOT CHECKED'))
+    probs = bad - notc
+    subj = f'Threads circle check {day}: ' + (
+        f'all {ok} passed ({len(recs)} coaches touched)' if not bad else
+        (f'{probs} PROBLEM(S), ' if probs else '') + f'{ok} passed'
+        + (f', {notc} coach(es) not checked (phone link dropped)' if notc else ''))
+    body = ('Daily read-only check of every touch the circle logged today, read back on Threads.\n'
+            + ('"NOT CHECKED" means the phone link (Tailscale) dropped, not that the touch is missing.\n' if notc else '')
+            + '\n'
             + '\n'.join(sorted(report, key=lambda l: not l.startswith('MISMATCH'))) + '\n\nRun: ' + run_link())
     if not email(subj, body):
         sys.exit(1)
@@ -474,6 +508,10 @@ def main():
         print('STOP', e)
         print('PUBLIC: stopped by a Threads block or login')
         sys.exit(3)
+    except LinkDown as e:
+        print('LINKDOWN', e)
+        print('PUBLIC: stopped, the phone link dropped and did not come back')
+        sys.exit(4)
 
 
 if __name__ == '__main__':

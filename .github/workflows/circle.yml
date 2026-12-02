@@ -7,6 +7,7 @@ on:
       job: { description: 'read or act', default: 'read' }
       limit: { description: 'How many coaches this run', default: '12' }
       dry_run: { description: 'true = list only, touch nothing', default: 'false' }
+      day: { description: 'check only: the day to check, YYYY-MM-DD (empty = today)', default: '' }
 permissions:
   contents: write
 concurrency:
@@ -72,6 +73,7 @@ jobs:
             if [ "$TRY" -lt 3 ]; then sleep 30; fi
           done
           if [ -z "$OK" ]; then
+            echo "Could not connect through your phone (Tailscale exit node), so nothing on Threads was opened. Check the phone is online with Tailscale on." > /tmp/why.txt
             { echo "== tsup.log"; cat /tmp/tsup.log; echo "== tailscale status"; "$D/tailscale" --socket=/tmp/ts.sock status 2>&1; echo "== netcheck"; "$D/tailscale" --socket=/tmp/ts.sock netcheck 2>&1; echo "== tailscaled.log (last 80)"; tail -80 /tmp/tailscaled.log; } > run.log 2>&1 || true
             exit 1
           fi
@@ -83,11 +85,17 @@ jobs:
           case "${{ inputs.job }}" in read|act|check) ;; *) echo "bad job"; exit 1;; esac
           ARGS="${{ inputs.job }} --limit ${{ inputs.limit }}"
           [ "${{ inputs.dry_run }}" = "true" ] && ARGS="$ARGS --dry-run"
+          DAY="${{ inputs.day }}"
+          case "$DAY" in "") ;; [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) ARGS="$ARGS --day $DAY" ;; *) echo "bad day"; exit 1;; esac
           cat /tmp/tsping.log > ../run.log 2>/dev/null || true
           set +e
           python circle.py $ARGS >> ../run.log 2>&1
           RC=$?
           set -e
+          # 2 Dec: the error email names the real cause (1 Dec it blamed Threads for a phone link drop).
+          if [ $RC -eq 3 ]; then echo "Threads showed a login or block page, so the run stopped." > /tmp/why.txt
+          elif [ $RC -eq 4 ] || grep -q 'net::ERR_SOCKS\|net::ERR_PROXY' ../run.log; then echo "Your phone connection (Tailscale) dropped during the run and did not come back. Threads did not block anything." > /tmp/why.txt
+          elif [ $RC -ne 0 ]; then echo "The script stopped on an error (exit $RC). The cause is in the log." > /tmp/why.txt; fi
           grep '^PUBLIC:' ../run.log || true
           exit $RC
       - name: Encrypt log and screenshots
@@ -101,4 +109,5 @@ jobs:
         if: failure()
         working-directory: dmsender
         run: |
-          python3 -c "from common import email, run_link; email('Threads circle ERROR: ${{ inputs.job }} run failed', 'A Threads relationship circle run failed (exit 3 = Threads showed a login or block). Full log is in the encrypted artifact (private.enc). Run: ' + run_link())" > /dev/null 2>&1
+          [ -s /tmp/why.txt ] || echo "The run failed before the circle script finished. The cause is in the log." > /tmp/why.txt
+          python3 -c "from common import email, run_link; why=open('/tmp/why.txt').read().strip(); email('Threads circle ERROR: ${{ inputs.job }} run failed', why + chr(10)+chr(10) + 'Full log is in the encrypted artifact (private.enc). Run: ' + run_link())" > /dev/null 2>&1
