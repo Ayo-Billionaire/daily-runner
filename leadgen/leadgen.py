@@ -68,7 +68,9 @@ ROLE_EXTRA = ('notice', 'notices', 'studentcare', 'care', 'sales', 'billing', 'p
               'booking', 'bookings', 'appointments', 'reception', 'privacy', 'legal', 'webmaster', 'noreply', 'donotreply', 'registrar', 'admissions', 'hr', 'jobs',
               'assist', 'assistant', 'coaches', 'coachinfo', 'inquire', 'enquire', 'connect', 'reach', 'talk', 'ask', 'bookme', 'booknow', 'client', 'admin', 'manager', 'support', 'office', 'mail', 'email', 'hello', 'hi', 'info', 'contact', 'team')
 BAD_REGION = re.compile(r'\b(india|pakistan|bangladesh|nigeria|lagos|karachi|mumbai|delhi|dhaka)\b', re.I)
-EMRE = re.compile(r'[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}')
+# 2 Dec 2026: open-ended + runs made findall quadratic on long letter runs (base64 images, fonts): 80,000 chars took 9 s, a 7 MB site
+# text took hours and held the GIL, so the 07:22 and 08:59 runs hung in the site check until the 90 min cancel. Bounded runs that may not start mid-run are linear.
+EMRE = re.compile(r'(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,253}\.[A-Za-z]{2,24}')
 BADEM = ('example', 'sentry', 'wixpress', 'domain.com', 'email.com', 'yourname', '.png', '.jpg', '.webp', '.gif', '.svg', 'godaddy',
          'squarespace', '@2x', 'name@', 'test@', 'user@', 'you@', 'your@', 'johndoe', 'janedoe', 'sample@')
 
@@ -226,7 +228,7 @@ def soc(html, pat, host):
 EXTRA_PATHS = ('/contact', '/contact-us', '/contact-me', '/about', '/about-me', '/about-us', '/work-with-me', '/connect', '/team',
                '/meet-the-team', '/hello', '/book', '/book-a-call', '/coaching', '/get-in-touch', '/privacy-policy', '/terms')
 LINK_WORDS = re.compile(r'(about|contact|team|meet|connect|work[- ]with|book|hire|reach|touch|hello|privacy|terms)', re.I)
-AT_WORD = re.compile(r'([A-Za-z0-9._%+-]+)\s*[\[\(\{<]\s*at\s*[\]\)\}>]\s*([A-Za-z0-9.-]+)\s*[\[\(\{<]\s*dot\s*[\]\)\}>]\s*([A-Za-z]{2,})', re.I)
+AT_WORD = re.compile(r'(?<![A-Za-z0-9._%+-])([A-Za-z0-9._%+-]{1,64})\s{0,3}[\[\(\{<]\s{0,3}at\s{0,3}[\]\)\}>]\s{0,3}([A-Za-z0-9.-]{1,253})\s{0,3}[\[\(\{<]\s{0,3}dot\s{0,3}[\]\)\}>]\s{0,3}([A-Za-z]{2,24})', re.I)
 CFE = re.compile(r'data-cfemail="([0-9a-fA-F]+)"|email-protection#([0-9a-fA-F]+)')
 
 
