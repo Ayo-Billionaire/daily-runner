@@ -27,6 +27,8 @@ jobs:
       STATE_KEY: ${{ secrets.STATE_KEY }}
       RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
       PRIVATE_CONFIG: ${{ secrets.PRIVATE_CONFIG }}
+      GOOGLE_SA_KEY: ${{ secrets.GOOGLE_SA_KEY }}   # 2 Dec 2026: new leads go to the Coach Leads Google Sheet
+      LEAD_SHEET_ID: ${{ secrets.LEAD_SHEET_ID }}
     steps:
       - uses: actions/checkout@v4
         with: { ref: main }

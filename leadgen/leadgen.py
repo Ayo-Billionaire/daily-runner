@@ -24,6 +24,7 @@ DRY = '--dry' in sys.argv
 DAILY_CAP = 150           # new leads written per run (Ayo 21 Nov: 100 to 150 a day)
 PAIRS_PER_RUN = 20        # (kind, city) pairs per run, each searched with 4 dorks + 2 platform footprints
 FOLLOWUPS_PER_RUN = 20    # extra searches that look up a LinkedIn person's own site
+LEAD_SHEET = os.environ.get('LEAD_SHEET_ID', '').strip()   # 2 Dec 2026: new leads go to the Coach Leads Google Sheet (Airtable base is full)
 FIELDS_OK = {'Business', 'City', 'Website', 'Email', 'Instagram', 'Facebook', 'LinkedIn', 'Claude cross-check', 'Found on', 'Last posted'}
 EXA_CAP = 40              # Exa free plan = $10 a month, about 47 searches a day at $0.007
 FC_CAP = 60               # Firecrawl page reads per run (4,000 credits a month across the keys)
@@ -762,8 +763,15 @@ def backfill(base, tables, live, pend):
             nf = {k: v for k, v in nf.items() if k in dst_cols}
             if '--bf-dry' in sys.argv:
                 log('PUBLIC: would move', old.get('Business', '')[:30], s['email']); moved += 1; continue
-            new = at('POST', f'{base}/{tables[EMAIL_TABLE]}', {'records': [{'fields': nf}], 'typecast': True})['records'][0]['id']
-            chk = at('GET', f'{base}/{tables[EMAIL_TABLE]}/{new}')['fields']
+            if LEAD_SHEET:          # 2 Dec 2026: copy to the sheet's Email and Socials tab, read it back, then free the Airtable row
+                import sheet
+                nf2 = {k: old.get(k, '') for k in sheet.COLS if old.get(k)}
+                nf2.update({'Email': s['email'], 'Source record ID': i, 'Found on': dt.date.today().isoformat(), 'Claude cross-check': nf.get('Claude cross-check', '')})
+                sheet.append(LEAD_SHEET, EMAIL_TABLE, [nf2])
+                chk = next((r for r in reversed(sheet.read(LEAD_SHEET, EMAIL_TABLE)) if r.get('Source record ID') == i), {})
+            else:
+                new = at('POST', f'{base}/{tables[EMAIL_TABLE]}', {'records': [{'fields': nf}], 'typecast': True})['records'][0]['id']
+                chk = at('GET', f'{base}/{tables[EMAIL_TABLE]}/{new}')['fields']
             if chk.get('Email') != s['email'] or chk.get('Business') != old.get('Business'):
                 log('PUBLIC: backfill copy did not read back, old row kept')
                 continue
@@ -798,7 +806,15 @@ def main():
                 if f.get('Email'): have_em.add(f['Email'].lower())
                 if f.get('Website'): have_dom.add(root(dom(f['Website'])))
                 if f.get('Business'): have_nm.add(norm(f['Business']))
-        log('PUBLIC: refreshed known leads from Airtable')
+        if LEAD_SHEET:
+            import sheet
+            sheet.ensure(LEAD_SHEET)
+            for tab in sheet.TABS:
+                for f in sheet.read(LEAD_SHEET, tab):
+                    if f.get('Email'): have_em.add(f['Email'].lower())
+                    if f.get('Website'): have_dom.add(root(dom(f['Website'])))
+                    if f.get('Business'): have_nm.add(norm(f['Business']))
+        log('PUBLIC: refreshed known leads from Airtable' + (' and the lead sheet' if LEAD_SHEET else ''))
     log('PUBLIC: known leads', len(have_nm))
 
     cands, queries = {}, 0   # key -> lead dict
@@ -1036,6 +1052,20 @@ def main():
     live = {t['id']: {f['name'] for f in t['fields']} for t in at('GET', f'meta/bases/{base}/tables')['tables']}
     new_pend = {}
     new_enrich = {}
+    if LEAD_SHEET:
+        # 2 Dec 2026: Airtable refuses new rows (base over the 1,000 record cap), so new leads are appended to the sheet.
+        # The enrich step and the backfill queue work on Airtable record ids, so sheet rows are not queued for them.
+        import sheet
+        sheet.ensure(LEAD_SHEET)
+        today_s = dt.date.today().isoformat()
+        for t, rows in list(by.items()):
+            if t not in sheet.TABS:
+                log('PUBLIC: no sheet tab for', t, len(rows), 'skipped')
+                continue
+            got = sheet.append(LEAD_SHEET, t, [{**{k: v for k, v in L.items() if k in FIELDS_OK}, 'Found on': today_s} for L in rows])
+            if got != len(rows):
+                raise RuntimeError(f'sheet wrote {got} of {len(rows)} rows to {t}')
+        by = {}
     for t, rows in by.items():
         cols = live.get(tables.get(t))
         if not cols:
