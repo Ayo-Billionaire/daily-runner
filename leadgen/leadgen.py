@@ -342,10 +342,13 @@ def at(method, path, body=None, query=None):
             raise RuntimeError(f'Airtable {method} network error: {type(e).__name__}')
 
 
-def read_table(base, tid):
+def read_table(base, tid, have=None):
+    # 2 Dec 2026: 'Socials Only (no email)' has no Email column; asking for it was HTTP 422 UNKNOWN_FIELD_NAME and killed
+    # every run from 27 Nov (the weekly re-read). Ask only for the columns the table really has.
+    want = [c for c in ('Business', 'Website', 'Email') if have is None or c in have]
     out, off = [], None
     while True:
-        q = {'pageSize': 100, 'fields[]': ['Business', 'Website', 'Email']}
+        q = {'pageSize': 100, 'fields[]': want}
         if off:
             q['offset'] = off
         d = at('GET', f'{base}/{tid}', query=q)
@@ -788,9 +791,9 @@ def main():
         # 22 Nov: tables can be deleted or added by hand (No Email or Socials went, Sent was added), so read the live list
         # by name. Sent holds every lead already emailed or messaged, so the finder must still know them.
         names = ('Email and Socials', 'Email Only', 'Socials Only (no email)', 'Replied No', 'Replied Yes', 'Sent')
-        tids = [t['id'] for t in at('GET', f'meta/bases/{base}/tables')['tables'] if t['name'] in names]
-        for tid in tids:
-            for r in read_table(base, tid):
+        tmeta = [(t['id'], {x['name'] for x in t['fields']}) for t in at('GET', f'meta/bases/{base}/tables')['tables'] if t['name'] in names]
+        for tid, cols in tmeta:
+            for r in read_table(base, tid, cols):
                 f = r['fields']
                 if f.get('Email'): have_em.add(f['Email'].lower())
                 if f.get('Website'): have_dom.add(root(dom(f['Website'])))
