@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       runner: { description: 'machine label', default: '' }
-      job: { description: 'read or act', default: 'read' }
+      job: { description: 'read, act, check or intake', default: 'read' }
       limit: { description: 'How many coaches this run', default: '12' }
       dry_run: { description: 'true = list only, touch nothing', default: 'false' }
       day: { description: 'check only: the day to check, YYYY-MM-DD (empty = today)', default: '' }
@@ -27,6 +27,8 @@ jobs:
       RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
       STATE_KEY: ${{ secrets.STATE_KEY }}
       PRIVATE_CONFIG: ${{ secrets.PRIVATE_CONFIG }}
+      GOOGLE_SA_KEY: ${{ secrets.GOOGLE_SA_KEY }}   # 2 Dec 2026: intake reads the Coach Leads sheet
+      LEAD_SHEET_ID: ${{ secrets.LEAD_SHEET_ID || '1yfEid4GSL6QuSMENqyLqhn1Vy1Pga6OA_xorsNla31Q' }}
     steps:
       - uses: actions/checkout@v4
         with: { ref: main }  # a queued run must start from the LATEST state, not the commit it was dispatched on
@@ -82,7 +84,7 @@ jobs:
       - name: Circle
         working-directory: circle
         run: |
-          case "${{ inputs.job }}" in read|act|check) ;; *) echo "bad job"; exit 1;; esac
+          case "${{ inputs.job }}" in read|act|check|intake) ;; *) echo "bad job"; exit 1;; esac
           ARGS="${{ inputs.job }} --limit ${{ inputs.limit }}"
           [ "${{ inputs.dry_run }}" = "true" ] && ARGS="$ARGS --dry-run"
           DAY="${{ inputs.day }}"

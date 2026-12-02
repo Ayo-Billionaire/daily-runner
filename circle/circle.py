@@ -493,14 +493,18 @@ def run_check(a):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('job', choices=['read', 'act', 'check'])
+    ap.add_argument('job', choices=['read', 'act', 'check', 'intake'])
     ap.add_argument('--day', default='')
     ap.add_argument('--no-email', action='store_true')
     ap.add_argument('--limit', type=int, default=12)
     ap.add_argument('--dry-run', action='store_true')
     a = ap.parse_args()
     try:
-        {'read': run_read, 'act': run_act, 'check': run_check}[a.job](a)
+        if a.job == 'intake':      # 2 Dec 2026: read-only finder that adds coaches from the lead sheet and Threads search
+            import intake
+            intake.run_intake(a)
+        else:
+            {'read': run_read, 'act': run_act, 'check': run_check}[a.job](a)
     except NoLogin:
         print('PUBLIC: waiting for Threads login (run login_once.py once on the Mac)')
         return
