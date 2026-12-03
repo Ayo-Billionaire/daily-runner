@@ -1,4 +1,4 @@
-"""Enrich step (24 Nov 2026): fills the facts the drafting routine needs, for each new lead, in new Airtable columns.
+"""Enrich step (24 Nov 2026): fills the facts the drafting routine needs, for each new lead, in columns of the Coach Leads sheet (moved off Airtable 3 Dec 2026).
 
   Owner first name   from the email address or the About page ("I'm Jen", "My name is Jen")
   Site summary       the site's own description plus the opening of its About page, about 900 characters
@@ -19,6 +19,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import leadgen as L
 import common
+import sheetstore as SS   # 3 Dec 2026: leads live in the Coach Leads sheet (Airtable base full)
 
 ENRICH_PER_RUN = 200            # sites are free to read; Instagram is the limited part (IG_READS)
 IG_READS = 40                      # Firecrawl reads for Instagram per run (4,000 credits a month across the keys, the finder uses 60 a day)
@@ -144,29 +145,26 @@ def site_ideas(host):
     return '\n'.join(parts)
 
 
-def run_sites(base_id, tids):
+def run_sites(base_id=None, tids=None):
     """Third step: read more of each lead's website, free, for leads with a Website and no 'Site read on' date."""
     q = {}
-    for name, tid in tids.items():
-        have = FIELDS_OF.get(name, set())
-        if 'Website' not in have or 'Site read on' not in have:
-            continue
-        d = L.at('GET', f'{base_id}/{tid}', query={'pageSize': 100, 'fields[]': ['Website'], 'filterByFormula': "AND({Website}!='',NOT({Site read on}))"})
-        for r in d['records']:
-            q[r['id']] = (name, r['fields'].get('Website', ''))
+    for name in SS.LEAD_TABS:
+        for rid, f in SS.rows(name):
+            if f.get('Website') and not f.get('Site read on'):
+                q[rid] = (name, f.get('Website', ''), {'Website': f.get('Website', ''), 'Email': f.get('Email', '')})
     ids = list(q)[:SITES_PER_RUN]
     log('sites queue taking', len(ids))
     if not ids:
         return
     with cf.ThreadPoolExecutor(12) as ex:
         res = list(ex.map(lambda i: site_ideas(L.dom(q[i][1])), ids))
-    today = dt.date.today().isoformat(); by = {}
+    today = dt.date.today().isoformat(); ups = []
     for i, txt in zip(ids, res):
         f = {'Site read on': today}
         if txt:
             f['Site ideas'] = txt
-        by.setdefault(q[i][0], []).append({'id': i, 'fields': f})
-    wrote = sum(len(patch_safely(base_id, tids[t], recs)) for t, recs in by.items())
+        ups.append((i, f, q[i][2]))
+    wrote = len(SS.patch(ups))
     log('SITES READ', wrote, '| with more site text', sum(1 for t in res if t), '| with a blog post', sum(1 for t in res if 'Newest blog post' in t))
 
 
@@ -324,20 +322,16 @@ def post_research(items):
     return out
 
 
-def posts_queue(base, tids):
+def posts_queue(base=None, tids=None):
     """Leads with a Facebook, Instagram or LinkedIn link and no 'Posts researched on' date. Clearing that date puts a lead back in line."""
     q = {}
-    for name, tid in tids.items():
-        have = FIELDS_OF.get(name, set())
-        want = [c for c in ('Instagram', 'Facebook', 'LinkedIn', 'Latest IG posts', 'Posts researched on', 'Drafted to') if c in have]
-        socials = [c for c in ('Facebook', 'LinkedIn', 'Instagram') if c in have]
-        if not socials or 'Posts researched on' not in have:
-            continue
-        formula = 'AND(NOT({Posts researched on}),OR(' + ','.join('{%s}' % c for c in socials) + '))'
-        d = L.at('GET', f'{base}/{tid}', query={'pageSize': min(100, POSTS_PER_RUN), 'fields[]': want, 'filterByFormula': formula})
-        for r in d['records']:
-            f = r['fields']
-            q[r['id']] = {'t': name, 'fb': f.get('Facebook', ''), 'li': f.get('LinkedIn', ''), 'ig': f.get('Instagram', ''), 'has_ig': bool(f.get('Latest IG posts')), 'drafted': f.get('Drafted to', '')}
+    for name in SS.LEAD_TABS:
+        for rid, f in SS.rows(name):
+            if f.get('Posts researched on') or not (f.get('Facebook') or f.get('LinkedIn') or f.get('Instagram')):
+                continue
+            q[rid] = {'t': name, 'fb': f.get('Facebook', ''), 'li': f.get('LinkedIn', ''), 'ig': f.get('Instagram', ''),
+                      'has_ig': bool(f.get('Latest IG posts')), 'drafted': f.get('Drafted to', ''),
+                      'ident': {'Website': f.get('Website', ''), 'Email': f.get('Email', '')}}
     return dict(list(q.items())[:POSTS_PER_RUN])
 
 
@@ -367,62 +361,19 @@ def patch_safely(base, tid, recs):
     return ok
 
 
-def run_posts(base, tids):
-    q = posts_queue(base, tids)
+def run_posts(base=None, tids=None):
+    q = posts_queue()
     log('posts queue taking', len(q))
     if not q:
         return
     res = post_research(q)
-    by = {}
-    for rid, f in res.items():
-        by.setdefault(q[rid]['t'], []).append({'id': rid, 'fields': f})
-    wrote = 0
-    for t, recs in by.items():
-        wrote += len(patch_safely(base, tids[t], recs))
+    wrote = len(SS.patch([(rid, f, q[rid]['ident']) for rid, f in res.items()]))
     have = lambda k: sum(1 for f in res.values() if f.get(k))
     log('POSTS RESEARCHED', wrote, '| facebook', have('Latest FB posts'), '| linkedin', have('Latest LinkedIn posts'), '| instagram filled', have('Latest IG posts'),
         '| with a newest post', have('Newest post platform'), '| dead tokens', len(_ap_dead))
 
 
-def ensure_columns(base, tables):
-    live = L.at('GET', f'meta/bases/{base}/tables')['tables']
-    made = 0
-    for t in live:
-        if t['name'] not in LEAD_TABLES:
-            continue
-        have = {f['name'] for f in t['fields']}
-        for name, typ in COLS.items():
-            if name not in have:
-                L.at('POST', f"meta/bases/{base}/tables/{t['id']}/fields", {'name': name, 'type': typ})
-                made += 1
-    global FIELDS_OF
-    FIELDS_OF = {t['name']: {f['name'] for f in t['fields']} | (set(COLS) if made else set()) for t in live if t['name'] in LEAD_TABLES}
-    return {t['name']: t['id'] for t in live if t['name'] in LEAD_TABLES}, made
-
-
-def seed(base, tids):
-    q = {}
-    for name, tid in tids.items():
-        off = None
-        while True:
-            want = [c for c in ('Business', 'Website', 'Instagram', 'Email', 'Enriched on') if c in FIELDS_OF.get(name, set())]   # tables lack some columns
-            qq = {'pageSize': 100, 'fields[]': want}
-            if off:
-                qq['offset'] = off
-            d = L.at('GET', f'{base}/{tid}', query=qq)
-            for r in d['records']:
-                f = r['fields']
-                if f.get('Enriched on') or not (f.get('Website') or f.get('Instagram')):
-                    continue
-                q[r['id']] = {'t': name, 'site': f.get('Website', ''), 'ig': f.get('Instagram', ''), 'em': f.get('Email', '')}
-            off = d.get('offset')
-            if not off:
-                break
-    return q
-
-
 def main():
-    cfg = L.config(); base = cfg['airtable']['base']
     L.FC_CAP = IG_READS
     if '--sample' in sys.argv:
         rows = json.load(open('/tmp/socials_only_rows.json')) if os.path.exists('/tmp/socials_only_rows.json') else []
@@ -430,46 +381,38 @@ def main():
         for f in pick:
             print(json.dumps(enrich_one({'site': f['Website'], 'ig': f['Instagram'], 'em': f.get('Email', '')}), indent=1)[:1500])
         return
-    tids, made = ensure_columns(base, cfg['airtable']['tables'])
-    if made:
-        log('columns added', made)
-    st = common.load('enrich_state', {'q': {}, 'seeded': False, 'done': 0})
-    if not st.get('seeded'):
-        st['q'].update(seed(base, tids)); st['seeded'] = True
-        log('queue seeded', len(st['q']))
-    ids = list(st['q'])[:ENRICH_PER_RUN]
-    log('queue', len(st['q']), 'taking', len(ids))
+    for t in SS.LEAD_TABS:
+        SS.ensure_columns(t, list(COLS))
+    q = {}                                   # queue = every lead row with a site or Instagram and no 'Enriched on' date
+    for t in SS.LEAD_TABS:
+        for rid, f in SS.rows(t):
+            if f.get('Enriched on') or not (f.get('Website') or f.get('Instagram')):
+                continue
+            q[rid] = {'t': t, 'site': f.get('Website', ''), 'ig': f.get('Instagram', ''), 'em': f.get('Email', ''),
+                      'ident': {'Website': f.get('Website', ''), 'Email': f.get('Email', '')}}
+    limit = int(os.environ.get('ENRICH_LIMIT', ENRICH_PER_RUN))
+    ids = list(q)[:limit]
+    log('queue', len(q), 'taking', len(ids))
     with cf.ThreadPoolExecutor(8) as ex:
-        res = list(ex.map(lambda i: enrich_one(st['q'][i]), ids))
+        res = list(ex.map(lambda i: enrich_one(q[i]), ids))
     today = dt.date.today().isoformat()
-    by = {}
+    ups = []
     for i, r in zip(ids, res):
         r = dict(r); r['Enriched on'] = today
-        by.setdefault(st['q'][i]['t'], []).append({'id': i, 'fields': r})
-    wrote, ok_ids = 0, set()
-    for t, recs in by.items():
-        tid = tids.get(t)
-        if not tid:
-            continue
-        got = patch_safely(base, tid, recs)
-        wrote += len(got); ok_ids |= got
-    for i in ok_ids:
-        st['q'].pop(i, None)
-    st['done'] = st.get('done', 0) + wrote
-    common.save('enrich_state', st)
-    common.commit('enrich state')
+        ups.append((i, r, q[i]['ident']))
+    wrote = len(SS.patch(ups))
     if '--no-posts' not in sys.argv:
         try:
-            run_posts(base, tids)
+            run_posts()
         except Exception as e:
             log('posts step failed', type(e).__name__)
         try:
-            run_sites(base, tids)
+            run_sites()
         except Exception as e:
             log('sites step failed', type(e).__name__)
     have = lambda k: sum(1 for r in res if r.get(k))
     log('ENRICHED', wrote, '| owner name', have('Owner first name'), '| site summary', have('Site summary'), '| instagram posts', have('Latest IG posts'),
-        '| left in queue', len(st['q']), '| instagram reads', L._fc['n'])
+        '| left in queue', len(q) - wrote, '| instagram reads', L._fc['n'])
 
 
 if __name__ == '__main__':

@@ -26,6 +26,8 @@ Rules (each one failed a real email on 3 Dec):
  5. A claim about the book (about = book) must come from a page that names the book title, so a
     fact from a service page cannot be passed off as the book.
  6. The opening paragraph (their point) must be covered by at least one claim.
+ 7. The name after "Hi" must have a claim (about = name) whose quote holds that name on their own page. Added 3 Dec
+    after the finder labelled Jill Pack's Seasons Coaching as "Kim Rees": the finder's Business column is not proof.
 """
 import html, json, os, re, sys, urllib.request
 
@@ -154,6 +156,13 @@ def check(e):
         if not any(len(c.get('items') or []) == n for c in claims if norm(m.group(0)) in norm(c.get('says', ''))
                    or norm(c.get('says', '')) in norm(m.group(0))):
             errs.append(f'"{m.group(0)}": a count of works needs an items list of exactly {n} titles found on the page')
+    # rule 7: greeting name
+    g = re.match(r'\s*(?:Hi|Hello|Hey|Dear)\s+([A-Z][\w\'\-]+)', body)
+    if g:
+        nm = g.group(1)
+        if not any(c.get('about') == 'name' and norm(nm) in norm(c.get('says', '')).split() and norm(nm) in norm(c.get('quote', '')).split()
+                   for c in claims):
+            errs.append(f'greeting name "{nm}" has no name claim with a quote from their page')
     # rule 6: opening paragraph covered
     opening = ps[1] if len(ps) > 1 else ''
     if opening and not any(norm(c.get('says', '')) and norm(c['says']) in norm(opening) for c in claims):
