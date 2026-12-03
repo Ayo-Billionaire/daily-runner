@@ -42,6 +42,16 @@ function ensureTab_(name, head) {
   return sh;
 }
 
+// appends one row by column name; adds any missing column at the end so an existing tab keeps its own order
+function appendByHead_(name, head, obj) {
+  var sh = ensureTab_(name, head);
+  var cur = sh.getRange(1, 1, 1, Math.max(1, sh.getLastColumn())).getValues()[0].map(String);
+  Object.keys(obj).forEach(function (k) {
+    if (cur.indexOf(k) < 0) { cur.push(k); sh.getRange(1, cur.length).setValue(k); }
+  });
+  sh.appendRow(cur.map(function (h) { return obj[h] !== undefined ? obj[h] : ''; }));
+}
+
 function switchOn_() {
   var sh = ss_().getSheetByName('Sender control');
   if (!sh) return false;
@@ -126,8 +136,8 @@ function sendDue() {
         cell('Sent at (UTC)').setValue(at);
         cell('Message id').setValue(msg.getId());
         cell('Thread id').setValue(msg.getThread().getId());
-        ensureTab_('Gmail Sent', ['Email', 'Business', 'Sent on', 'From', 'Kind', 'Queue id'])
-          .appendRow([to, '', at.slice(0, 10), me, String(r[c['Kind']]), String(r[c['Id']])]);
+        appendByHead_('Gmail Sent', ['Email', 'Website', 'Business', 'Sent on', 'From', 'Kind', 'Queue id'],
+          { 'Email': to, 'Sent on': at.slice(0, 10), 'From': me, 'Kind': String(r[c['Kind']]), 'Queue id': String(r[c['Id']]) });
         sentToday++;
       } catch (e) {
         cell('Status').setValue('failed');
@@ -156,7 +166,7 @@ function watchReplies() {
     if (gs) gs.rows.forEach(function (r) { if (String(r[gs.col['From']]).toLowerCase() === me) ours[String(r[gs.col['Email']]).toLowerCase()] = 1; });
     var props = PropertiesService.getUserProperties();
     var seen = JSON.parse(props.getProperty('seen') || '{}');
-    var out = ensureTab_('Gmail Replies', ['Email', 'Account', 'Received (UTC)', 'Kind', 'Subject', 'Snippet', 'Thread id', 'Message id']);
+    var RH = ['Email', 'Account', 'Received (UTC)', 'Kind', 'Subject', 'Snippet', 'Thread id', 'Message id'];
     var threads = GmailApp.search('in:anywhere newer_than:3d -in:sent -in:drafts', 0, 100);
     var replied = {};
     threads.forEach(function (th) {
@@ -177,7 +187,8 @@ function watchReplies() {
           return;
         }
         seen[id] = 1;
-        out.appendRow([who, me, m.getDate().toISOString().slice(0, 16) + 'Z', kind, subj, (m.getPlainBody() || '').replace(/\s+/g, ' ').slice(0, 300), th.getId(), id]);
+        appendByHead_('Gmail Replies', RH, { 'Email': who, 'Account': me, 'Received (UTC)': m.getDate().toISOString().slice(0, 16) + 'Z',
+          'Kind': kind, 'Subject': subj, 'Snippet': (m.getPlainBody() || '').replace(/\s+/g, ' ').slice(0, 300), 'Thread id': th.getId(), 'Message id': id });
         if (kind === 'reply') replied[who] = 1;
         if (kind === 'bounce' && q) markQueue_(q, who, 'sent', 'bounced');
       });
