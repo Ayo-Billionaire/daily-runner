@@ -43,12 +43,29 @@ def log(*a):
     print('PUBLIC:', *a, flush=True)
 
 
-def accounts():
-    v = sheet._call('GET', sheet.API + S.SID + '/values/' + sheet._rng(CONTROL, 'A5:A30')).get('values', [])
-    acc = [r[0].strip().lower() for r in v if r and '@' in r[0]]
+def control():
+    """Sender control: A5:A14 accounts with B = pause note (any text starting 'pause' stops that account);
+    A16 'Seed inboxes', A17 down = our own test inboxes on other providers (3 Dec, Ayo "go on 5")."""
+    v = sheet._call('GET', sheet.API + S.SID + '/values/' + sheet._rng(CONTROL, 'A5:B40')).get('values', [])
+    acc, paused, seeds, in_seeds = [], set(), [], False
+    for r in v:
+        a = (r[0] if r else '').strip().lower()
+        if a.startswith('seed inboxes'):
+            in_seeds = True; continue
+        if '@' not in a:
+            continue
+        if in_seeds:
+            seeds.append(a); continue
+        acc.append(a)
+        if len(r) > 1 and r[1].strip().lower().startswith('pause'):
+            paused.add(a)
     if not acc:
         sys.exit('no sending accounts listed in Sender control A5')
-    return acc
+    return acc, paused, seeds
+
+
+def accounts():
+    return control()[0]
 
 
 def ensure_tab(title, head):
@@ -72,6 +89,48 @@ def pass_date(fc):
     return dt.date.fromisoformat(m.group(1)) if m else None
 
 
+def plan_seeds(queue, day, now, accts, seeds, times, nid):
+    """Inbox placement test (3 Dec, Ayo "go on 5"): once per ISO week (first send day the planner runs), every active
+    account sends its latest real first email to one of our own test inboxes, rotated. Not counted in the ramp cap.
+    gmail_seedcheck.py reads where it landed; a spam landing pauses the account."""
+    if not seeds:
+        return []
+    wk = day.isocalendar()[:2]
+    done = set()
+    latest, any_first = {}, None
+    for _r, f in queue:
+        acct = (f.get('From') or '').lower()
+        try:
+            d = dt.date.fromisoformat((f.get('Send at (UTC)') or '')[:10])
+        except ValueError:
+            continue
+        if f.get('Kind') == 'seed' and d.isocalendar()[:2] == wk and not (f.get('Status') or '').startswith(('cancel', 'fail')):
+            done.add(acct)
+        if f.get('Kind') == 'first' and f.get('Status') == 'sent':
+            latest[acct] = f; any_first = f
+    rows = []
+    for i, acct in enumerate(accts):
+        src = latest.get(acct) or any_first
+        if acct in done or not src:
+            continue
+        to = seeds[(i + wk[1]) % len(seeds)]
+        for _try in range(200):
+            m = random.randint(*WINDOW)
+            if all(abs(m - t) >= GAP for t in times[acct]):
+                break
+        else:
+            continue
+        utc = dt.datetime.combine(day, dt.time(m // 60, m % 60)) - LAGOS
+        if utc < now + dt.timedelta(minutes=10):
+            continue
+        times[acct].append(m)
+        rows.append([f'q{nid:04d}', 'seed', '', to, acct, src.get('Subject', ''), src.get('Body', ''),
+                     utc.strftime('%Y-%m-%dT%H:%MZ'), 'queued', '', '', '', day.isoformat(), 'placement test'])
+        nid += 1
+    log(f'placement test emails queued {len(rows)} (seed inboxes {len(seeds)})')
+    return rows
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--dry', action='store_true')
@@ -82,11 +141,14 @@ def main():
     if day.weekday() >= 5:
         log('weekend, nothing planned'); return
     ensure_tab(QUEUE, QHEAD)
-    ACCOUNTS = accounts()
+    ALL, paused, seeds = control()
+    ACCOUNTS = [x for x in ALL if x not in paused]
+    if paused:
+        log(f'accounts paused (Sender control column B): {len(paused)}')
     queue = S.rows(QUEUE)
     # bounce hold over the last 7 days
     since = now - dt.timedelta(days=7)
-    sent7 = [f for _r, f in queue if f.get('Status') == 'sent' and (f.get('Sent at (UTC)') or '') >= since.strftime('%Y-%m-%d')]
+    sent7 = [f for _r, f in queue if f.get('Status') == 'sent' and f.get('Kind') != 'seed' and (f.get('Sent at (UTC)') or '') >= since.strftime('%Y-%m-%d')]
     bounces = [f for _r, f in queue if f.get('Status') == 'bounced' and (f.get('Sent at (UTC)') or '') >= since.strftime('%Y-%m-%d')]
     hold = bool(sent7) and len(bounces) / max(1, len(sent7) + len(bounces)) > 0.03
     cap = ramp_cap(day, hold)
@@ -95,7 +157,7 @@ def main():
     queued_to = set()
     for _r, f in queue:
         st = f.get('Status', '')
-        if st.startswith('cancel') or st.startswith('fail'):
+        if st.startswith('cancel') or st.startswith('fail') or st.startswith('missed'):
             continue
         queued_to.add((f.get('To') or '').lower())
         try:
@@ -108,6 +170,24 @@ def main():
             times[acct].append((t + LAGOS).hour * 60 + (t + LAGOS).minute)
     # follow ups first (they take the day's slots before new first emails): same account, same thread
     lead_rows = {rid: f for tab in TABS for rid, f in S.rows(tab)}
+    # 3 Dec: a first email that was never sent (over 3 hours late, or pulled back when its account was paused) goes back
+    # to the pool: the lead is drafted again and the queue row is marked so it is not handled twice.
+    back, marks = [], []
+    for qr, f in queue:
+        if f.get('Kind') == 'first' and f.get('Status') == 'missed' and f.get('Lead row') in lead_rows:
+            lf = lead_rows[f['Lead row']]
+            if (lf.get('Writer status') or '').startswith('queued') and (lf.get('Email') or '').lower() not in queued_to:
+                back.append((f['Lead row'], {'Writer status': 'drafted, back after a missed send ' + day.isoformat()},
+                             {'Website': lf.get('Website'), 'Email': lf.get('Email')}))
+                lf['Writer status'] = 'drafted, back after a missed send'
+            marks.append(qr)
+    if back and not a.dry:
+        S.patch(back)
+        for qr in marks:
+            sheet._call('PUT', sheet.API + S.SID + '/values/' + sheet._rng(QUEUE, 'I' + qr.split('|')[1]) +
+                        '?valueInputOption=RAW', {'values': [['missed, back in pool']]})
+    if back:
+        log(f'first emails back in the pool after a missed send: {len(back)}')
     stop = set()
     for tab, cols in (('Gmail Replies', ('Email', 'From')), ('Replied Yes', ('Email', 'From')), ('Replied No', ('Email', 'From'))):
         try:
@@ -150,6 +230,12 @@ def main():
     if fu_rows and not a.dry:
         sheet._call('POST', sheet.API + S.SID + '/values/' + sheet._rng(QUEUE, 'A1') + ':append?valueInputOption=RAW',
                     {'values': fu_rows})
+        queue = S.rows(QUEUE)
+    seed_rows = plan_seeds(queue, day, now, ACCOUNTS, seeds, times, max(len(queue) + 1, nid))
+    nid += len(seed_rows)
+    if seed_rows and not a.dry:
+        sheet._call('POST', sheet.API + S.SID + '/values/' + sheet._rng(QUEUE, 'A1') + ':append?valueInputOption=RAW',
+                    {'values': seed_rows})
         queue = S.rows(QUEUE)
     room = sum(max(0, cap - n) for n in load.values())
     log(f'cap per account today {cap}{" (held, bounces)" if hold else ""} | already queued today {sum(load.values())} | room {room}')

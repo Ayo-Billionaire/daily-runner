@@ -26,6 +26,7 @@ jobs:
       GOOGLE_SA_KEY: ${{ secrets.GOOGLE_SA_KEY }}   # 3 Dec: the no DM list reads the Coach Leads sheet
       LEAD_SHEET_ID: ${{ secrets.LEAD_SHEET_ID || '1yfEid4GSL6QuSMENqyLqhn1Vy1Pga6OA_xorsNla31Q' }}
       MB_AYODESH: ${{ secrets.MB_AYODESH }}   # 3 Dec: real replies in the noqodepro inboxes stop DMs
+      SEED_IMAP: ${{ secrets.SEED_IMAP }}   # 3 Dec (Ayo "go on 5"): logins of our own test inboxes for the placement check
     steps:
       - uses: actions/checkout@v4
         with: { ref: main }  # a queued run must start from the LATEST state, not the commit it was dispatched on
@@ -53,6 +54,15 @@ jobs:
         run: |
           python gmail_plan.py > ../plan.log 2>&1 && grep '^PUBLIC:' ../plan.log || { grep '^PUBLIC:' ../plan.log; echo "PUBLIC: Gmail planner failed"; cat ../plan.log >> ../run.log; (cd ../dmsender && python3 -c "from common import email, run_link; email('Gmail planner ERROR', 'The Gmail send planner failed, nothing was queued today. Run: ' + run_link())") > /dev/null 2>&1; }
           cat ../plan.log >> ../run.log
+      - name: Cold email placement check and report
+        # 3 Dec 2026 (Ayo "go on 5"): reads where this week's test emails landed (spam pauses that account in Sender
+        # control column B), then emails Ayo the per account report. A failure here never fails the summary above.
+        if: ${{ always() && inputs.job == 'summary' }}
+        working-directory: leadgen
+        run: |
+          python gmail_seedcheck.py > ../seed.log 2>&1; grep '^PUBLIC:' ../seed.log || echo "PUBLIC: placement check failed"
+          python gmail_report.py > ../report.log 2>&1; grep '^PUBLIC:' ../report.log || echo "PUBLIC: cold email report failed"
+          cat ../seed.log ../report.log >> ../run.log
       - name: Encrypt log
         if: always()
         working-directory: dmsender
