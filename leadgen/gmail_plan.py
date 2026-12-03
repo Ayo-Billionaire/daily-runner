@@ -141,6 +141,10 @@ def main():
     if day.weekday() >= 5:
         log('weekend, nothing planned'); return
     ensure_tab(QUEUE, QHEAD)
+    # 3 Dec 2026 (Ayo "pause all scheduled emails"): the B1 off switch stops planning too, not only sending
+    b1 = sheet._call('GET', sheet.API + S.SID + '/values/' + sheet._rng(CONTROL, 'B1')).get('values', [['']])[0][0]
+    if str(b1).strip().upper() != 'TRUE':
+        log('sender switch is off (Sender control B1), nothing planned'); return
     ALL, paused, seeds = control()
     ACCOUNTS = [x for x in ALL if x not in paused]
     if paused:
