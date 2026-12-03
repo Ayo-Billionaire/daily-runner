@@ -86,11 +86,12 @@ def lead_handles():
         import sheet
         sid = os.environ.get('LEAD_SHEET_ID', '')
         if sid and (os.environ.get('GOOGLE_SA_KEY') or os.environ.get('GOOGLE_SA_KEY_FILE')):
-            for tab in sheet.TABS:
+            # 3 Dec (Ayo "add the sent tab"): coaches already emailed sit in tab Sent, and they come first in the pool
+            for tab in ['Sent'] + sheet.TABS:
                 for f in sheet.read(sid, tab):
                     h = ig_handle(f.get('Instagram'))
                     if h:
-                        out.setdefault(h, 'lead sheet')
+                        out.setdefault(h, 'lead sheet Sent' if tab == 'Sent' else 'lead sheet')
     except Exception as e:
         print('lead sheet not read:', str(e)[:120])
     try:
@@ -152,6 +153,7 @@ def run_intake(a):
     leads, bad = lead_handles()
     pool = [(h, src) for h, src in leads.items() if h not in have and h not in seen and h != C.ME]
     random.shuffle(pool)
+    pool.sort(key=lambda x: x[1] != 'lead sheet Sent')   # emailed coaches first (stable sort keeps the shuffle inside each group)
     print(f'PUBLIC: intake lead handles {len(leads)}, new to check {len(pool)}')
     added, looked, verdicts = [], 0, {}
     with sync_playwright() as p:
