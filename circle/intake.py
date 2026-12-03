@@ -180,6 +180,7 @@ def run_intake(a):
                     pool = [(h.lower(), 'search: ' + term) for h in fresh if h.lower() not in known] + pool
                     time.sleep(random.randint(5, 12))
                 st['term'] = (st.get('term', 0) + 6) % len(TERMS)
+            pool.sort(key=lambda x: x[1] != 'lead sheet Sent')   # emailed coaches before search hits (stable sort)
             print(f'PUBLIC: intake pool {len(pool)} (from Threads search {sum(1 for _, s_ in pool if s_.startswith("search"))})')
             bios = 0
             for h, src in pool:
