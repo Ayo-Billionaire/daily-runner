@@ -4,6 +4,8 @@ on:
   workflow_dispatch:
     inputs:
       job: { description: 'both (default), find or enrich', default: 'both' }
+      enrich_limit: { description: 'manual test: how many leads to research (blank = normal)', default: '' }
+      no_posts: { description: 'manual test: true = skip the paid post reads', default: 'false' }
 permissions:
   contents: write
 concurrency:
@@ -50,7 +52,9 @@ jobs:
         working-directory: leadgen
         run: |
           set +e
-          python enrich.py > ../enrich.log 2>&1
+          [ -n "${{ inputs.enrich_limit }}" ] && export ENRICH_LIMIT="${{ inputs.enrich_limit }}"
+          EARGS=""; [ "${{ inputs.no_posts }}" = "true" ] && EARGS="--no-posts"
+          python enrich.py $EARGS > ../enrich.log 2>&1
           RC=$?
           grep '^PUBLIC:' ../enrich.log || true
           [ $RC -ne 0 ] && grep -E '^(RuntimeError|KeyError|TypeError|ValueError|[A-Za-z]+Error)' ../enrich.log | head -3
