@@ -67,7 +67,7 @@ function due(d) {
   const hm = d.toISOString().slice(11, 16);
   const out = [];
   if (hm === '04:23') out.push(['leads.yml', null]);
-  if (TICKS.includes(hm)) out.push(['daily.yml', { job: 'tick' }]);
+  // 3 Dec 2026 (Ayo: "we can remove lumina since we are now using gmail"): the Lumina approval tick no longer runs.
   // 30 Nov 2026 Threads relationship circle, every day: read posts 12:50, the writer routine plans at 13:13, touches at 15:20 and 18:40.
   if (hm === '12:50') out.push(['circle.yml', { job: 'read', limit: '12', dry_run: 'false' }]);
   if (CIRCLE_ACT.includes(hm)) out.push(['circle.yml', { job: 'act', limit: '6', dry_run: 'false' }]);
