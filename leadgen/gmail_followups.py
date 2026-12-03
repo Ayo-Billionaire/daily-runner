@@ -100,10 +100,9 @@ def due(queue, day, stop_emails, lead_rows, hold_words):
             if not sent or (day - sent).days < GAPS[kind][1]:
                 n['not yet'] += 1
                 break
-            thread = first.get('Thread id') or ''
+            thread = first.get('Thread id') or ''   # empty: sender.gs finds the first email's thread in Sent
             if not thread:
                 n['no thread'] += 1
-                break
             out.append({'kind': kind, 'to': to, 'from': (first.get('From') or '').lower(), 'thread': thread,
                         'lead_row': first.get('Lead row', ''), 'subject': first.get('Subject', ''),
                         'body': body(kind, lead.get('Angle'), lead.get('Source link'))})

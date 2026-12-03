@@ -8,7 +8,10 @@
  * watchReplies() every 15 min: any mail into this inbox from a person we emailed goes to tab "Gmail Replies"
  *              (Kind reply / auto / bounce). A real reply cancels that person's queued rows. The DM sender reads
  *              that tab and never DMs someone who replied.
+ *              Every real reply is also emailed to Ayo (Sender control B2), with a link to the thread.
  * setup()      run once by hand: makes the two triggers.
+ * Follow ups (Kind fu1/fu2/fu3) always reply inside the first email's thread; with no Thread id the thread is found
+ *              by subject in Sent; if it cannot be found the row fails and nothing is sent as a new email.
  *
  * Safety, all checked again at send time: tab "Sender control" cell B1 must be TRUE (Ayo's off switch);
  * Monday to Friday; 15:00 to 20:00 Lagos; a row more than 3 hours late is marked missed, never sent; at most
@@ -124,6 +127,9 @@ function sendDue() {
       SpreadsheetApp.flush();
       try {
         var threadId = String(r[c['Thread id']] || '');
+        var isFu = /^fu|^followup/i.test(String(r[c['Kind']] || ''));
+        if (isFu && !threadId) threadId = findThread_(to, subj);   // follow ups must reply inside the first email's thread
+        if (isFu && !threadId) throw new Error('first email thread not found, follow up not sent');
         var msg;
         if (threadId) {   // follow up: reply inside the first email's thread
           var th = GmailApp.getThreadById(threadId);
@@ -148,6 +154,34 @@ function sendDue() {
   } finally {
     lock.releaseLock();
   }
+}
+
+// the thread of the first email this account sent to `to` (subject match without Re:), else the oldest one to them
+function findThread_(to, subj) {
+  var want = String(subj || '').replace(/^\s*re:\s*/i, '').trim().toLowerCase();
+  var th = GmailApp.search('in:sent to:' + to, 0, 20);
+  for (var i = 0; i < th.length; i++) {
+    if (String(th[i].getFirstMessageSubject() || '').trim().toLowerCase() === want) return th[i].getId();
+  }
+  return th.length ? th[th.length - 1].getId() : '';
+}
+
+// Ayo 3 Dec ("proceed" on the reply alert): every real reply is emailed to the addresses in Sender control B2
+function alertTo_() {
+  var sh = ss_().getSheetByName('Sender control');
+  return sh ? String(sh.getRange('B2').getValue() || '').trim() : '';
+}
+
+function sendAlert_(a) {
+  var to = alertTo_();
+  if (!to) return;
+  var link = 'https://mail.google.com/mail/?authuser=' + encodeURIComponent(a.account) + '#all/' + a.thread;
+  var body = 'A coach replied to a cold email.\n\n' +
+    'We wrote to: ' + a.email + '\n' + 'Reply came from: ' + a.from + '\n' + 'Inbox: ' + a.account + '\n' +
+    'Subject: ' + a.subject + '\n\n' + 'What they wrote (start):\n' + a.snippet + '\n\n' +
+    'Open the thread: ' + link + '\n\n' +
+    'Their other queued emails are cancelled and they get no DMs.';
+  GmailApp.sendEmail(to, 'Coach replied: ' + a.from, body, { name: 'Coach reply alert' });
 }
 
 var AUTO_RE = /out of (the )?office|automatic reply|auto.?reply|away from|on vacation|on leave|autoresponder|thank you for (your )?(email|message|reaching)/i;
@@ -202,7 +236,13 @@ function watchReplies() {
         appendByHead_('Gmail Replies', RH, { 'Email': who, 'From': from, 'Account': me,
           'Received (UTC)': m.getDate().toISOString().slice(0, 16) + 'Z', 'Kind': kind, 'Subject': subj,
           'Snippet': (m.getPlainBody() || '').replace(/\s+/g, ' ').slice(0, 300), 'Thread id': th.getId(), 'Message id': id });
-        if (kind === 'reply') replied[who] = 1;
+        if (kind === 'reply') {
+          replied[who] = 1;
+          try {
+            sendAlert_({ email: who, from: from, account: me, subject: subj, thread: th.getId(),
+              snippet: (m.getPlainBody() || '').replace(/\s+/g, ' ').slice(0, 500) });
+          } catch (e) { console.log('alert failed: ' + e); }
+        }
         if (kind === 'bounce' && q) markQueue_(q, who, 'sent', 'bounced');
       });
     });
