@@ -1,0 +1,209 @@
+/**
+ * Gmail sender + reply watcher (3 Dec 2026, Ayo "start building the gmail sender and then the reply watcher").
+ * The SAME file goes into one Apps Script project in each of the 10 Scouting Gmail accounts.
+ *
+ * sendDue()    every 5 min: sends only rows of tab "Send queue" whose From is THIS account, Status "queued" and
+ *              Send at (UTC) has come (gmail_plan.py fills that tab from drafts Ayo ticked). Writes back Status sent,
+ *              message id, thread id, and appends to tab "Gmail Sent" (read by contacted.py so nobody is emailed twice).
+ * watchReplies() every 15 min: any mail into this inbox from a person we emailed goes to tab "Gmail Replies"
+ *              (Kind reply / auto / bounce). A real reply cancels that person's queued rows. The DM sender reads
+ *              that tab and never DMs someone who replied.
+ * setup()      run once by hand: makes the two triggers.
+ *
+ * Safety, all checked again at send time: tab "Sender control" cell B1 must be TRUE (Ayo's off switch);
+ * Monday to Friday; 15:00 to 20:00 Lagos; a row more than 3 hours late is marked missed, never sent; at most
+ * MAX_PER_DAY sends per account per day; never send to someone who wrote to this inbox or is in Gmail Replies or
+ * Never Contact; a lock and a "sending" mark stop double sends.
+ */
+var SHEET_ID = '1yfEid4GSL6QuSMENqyLqhn1Vy1Pga6OA_xorsNla31Q';
+var MAX_PER_DAY = 15;
+var LATE_LIMIT_MIN = 180;
+var SENDER_NAME = 'Ayo Adesina';
+var LAGOS_OFFSET_H = 1;
+
+function ss_() { return SpreadsheetApp.openById(SHEET_ID); }
+function me_() { return Session.getEffectiveUser().getEmail().toLowerCase(); }
+function nowIso_() { return new Date().toISOString().slice(0, 16) + 'Z'; }
+
+function table_(name) {
+  var sh = ss_().getSheetByName(name);
+  if (!sh) return null;
+  var v = sh.getDataRange().getValues();
+  var head = v[0].map(String);
+  var col = {};
+  head.forEach(function (h, i) { col[h] = i; });
+  return { sh: sh, head: head, col: col, rows: v.slice(1) };
+}
+
+function ensureTab_(name, head) {
+  var ss = ss_();
+  var sh = ss.getSheetByName(name);
+  if (!sh) { sh = ss.insertSheet(name); sh.appendRow(head); sh.setFrozenRows(1); }
+  return sh;
+}
+
+function switchOn_() {
+  var sh = ss_().getSheetByName('Sender control');
+  if (!sh) return false;
+  return String(sh.getRange('B1').getValue()).toUpperCase() === 'TRUE';
+}
+
+function lagos_(d) { return new Date(d.getTime() + LAGOS_OFFSET_H * 3600 * 1000); }
+
+function emailsIn_(name, cols) {
+  var t = table_(name), out = {};
+  if (!t) return out;
+  t.rows.forEach(function (r) {
+    cols.forEach(function (c) {
+      if (t.col[c] === undefined) return;
+      String(r[t.col[c]] || '').toLowerCase().replace(/[\w.+-]+@[\w-]+\.[\w.-]+/g, function (e) { out[e] = 1; });
+    });
+  });
+  return out;
+}
+
+function blockedSet_() {
+  var b = emailsIn_('Gmail Replies', ['Email']);
+  var t = table_('Contacted');
+  if (t && t.col['Never contact'] !== undefined) {
+    t.rows.forEach(function (r) {
+      if (String(r[t.col['Never contact']]) === 'YES') b[String(r[t.col['Email']]).toLowerCase()] = 1;
+    });
+  }
+  ['Replied Yes', 'Replied No'].forEach(function (n) {
+    var e = emailsIn_(n, ['Email', 'From']);
+    for (var k in e) b[k] = 1;
+  });
+  return b;
+}
+
+function sendDue() {
+  var lock = LockService.getUserLock();
+  if (!lock.tryLock(20000)) return;
+  try {
+    if (!switchOn_()) return;
+    var now = new Date(), lg = lagos_(now);
+    var dow = lg.getUTCDay(), hr = lg.getUTCHours();
+    if (dow === 0 || dow === 6 || hr < 15 || hr >= 20) return;
+    var t = table_('Send queue');
+    if (!t) return;
+    var me = me_(), c = t.col, today = lg.toISOString().slice(0, 10);
+    var sentToday = 0;
+    t.rows.forEach(function (r) {
+      var at = String(r[c['Sent at (UTC)']] || '');
+      if (String(r[c['From']]).toLowerCase() === me && String(r[c['Status']]) === 'sent' && at &&
+          lagos_(new Date(at)).toISOString().slice(0, 10) === today) sentToday++;
+    });
+    var blocked = null;
+    for (var i = 0; i < t.rows.length; i++) {
+      var r = t.rows[i], rowNo = i + 2;
+      if (String(r[c['From']]).toLowerCase() !== me || String(r[c['Status']]) !== 'queued') continue;
+      var due = new Date(String(r[c['Send at (UTC)']]));
+      if (isNaN(due.getTime()) || due > now) continue;
+      var cell = function (name) { return t.sh.getRange(rowNo, c[name] + 1); };
+      if ((now - due) / 60000 > LATE_LIMIT_MIN) { cell('Status').setValue('missed'); cell('Note').setValue('over 3 hours late, not sent'); continue; }
+      if (sentToday >= MAX_PER_DAY) { cell('Note').setValue('daily cap reached'); break; }
+      var to = String(r[c['To']]).trim().toLowerCase();
+      blocked = blocked || blockedSet_();
+      if (blocked[to] || GmailApp.search('from:' + to, 0, 1).length) {
+        cell('Status').setValue('cancelled reply'); cell('Note').setValue('person already wrote to us'); continue;
+      }
+      var body = String(r[c['Body']]), subj = String(r[c['Subject']]);
+      if (!to || !subj || !body || !/\nAyo\s*$/.test(body)) { cell('Status').setValue('failed'); cell('Note').setValue('row incomplete'); continue; }
+      cell('Status').setValue('sending');
+      SpreadsheetApp.flush();
+      try {
+        var threadId = String(r[c['Thread id']] || '');
+        var msg;
+        if (threadId) {   // follow up: reply inside the first email's thread
+          var th = GmailApp.getThreadById(threadId);
+          msg = th.createDraftReply(body, { name: SENDER_NAME }).send();
+        } else {
+          msg = GmailApp.createDraft(to, subj, body, { name: SENDER_NAME }).send();
+        }
+        var at = nowIso_();
+        cell('Status').setValue('sent');
+        cell('Sent at (UTC)').setValue(at);
+        cell('Message id').setValue(msg.getId());
+        cell('Thread id').setValue(msg.getThread().getId());
+        ensureTab_('Gmail Sent', ['Email', 'Business', 'Sent on', 'From', 'Kind', 'Queue id'])
+          .appendRow([to, '', at.slice(0, 10), me, String(r[c['Kind']]), String(r[c['Id']])]);
+        sentToday++;
+      } catch (e) {
+        cell('Status').setValue('failed');
+        cell('Note').setValue(String(e).slice(0, 300));
+      }
+      SpreadsheetApp.flush();
+    }
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+var AUTO_RE = /out of (the )?office|automatic reply|auto.?reply|away from|on vacation|on leave|autoresponder|thank you for (your )?(email|message|reaching)/i;
+
+function watchReplies() {
+  var lock = LockService.getUserLock();
+  if (!lock.tryLock(20000)) return;
+  try {
+    var me = me_();
+    var q = table_('Send queue');
+    var ours = {};   // every address this account has emailed (queue + Gmail Sent)
+    if (q) q.rows.forEach(function (r) {
+      if (String(r[q.col['From']]).toLowerCase() === me && String(r[q.col['Status']]) === 'sent') ours[String(r[q.col['To']]).toLowerCase()] = 1;
+    });
+    var gs = table_('Gmail Sent');
+    if (gs) gs.rows.forEach(function (r) { if (String(r[gs.col['From']]).toLowerCase() === me) ours[String(r[gs.col['Email']]).toLowerCase()] = 1; });
+    var props = PropertiesService.getUserProperties();
+    var seen = JSON.parse(props.getProperty('seen') || '{}');
+    var out = ensureTab_('Gmail Replies', ['Email', 'Account', 'Received (UTC)', 'Kind', 'Subject', 'Snippet', 'Thread id', 'Message id']);
+    var threads = GmailApp.search('in:anywhere newer_than:3d -in:sent -in:drafts', 0, 100);
+    var replied = {};
+    threads.forEach(function (th) {
+      th.getMessages().forEach(function (m) {
+        var id = m.getId();
+        if (seen[id]) return;
+        var from = (String(m.getFrom()).match(/[\w.+-]+@[\w-]+\.[\w.-]+/) || [''])[0].toLowerCase();
+        if (!from || from === me) return;
+        var kind = '', who = from, subj = m.getSubject() || '';
+        if (/mailer-daemon|postmaster/.test(from)) {
+          var failed = m.getHeader('X-Failed-Recipients') || ((m.getPlainBody() || '').match(/[\w.+-]+@[\w-]+\.[\w.-]+/g) || []).filter(function (e) { return ours[e.toLowerCase()]; })[0] || '';
+          who = String(failed).toLowerCase().trim();
+          if (!ours[who]) return;
+          kind = 'bounce';
+        } else if (ours[from]) {
+          kind = (m.getHeader('Auto-Submitted') && m.getHeader('Auto-Submitted') !== 'no') || AUTO_RE.test(subj) ? 'auto' : 'reply';
+        } else {
+          return;
+        }
+        seen[id] = 1;
+        out.appendRow([who, me, m.getDate().toISOString().slice(0, 16) + 'Z', kind, subj, (m.getPlainBody() || '').replace(/\s+/g, ' ').slice(0, 300), th.getId(), id]);
+        if (kind === 'reply') replied[who] = 1;
+        if (kind === 'bounce' && q) markQueue_(q, who, 'sent', 'bounced');
+      });
+    });
+    if (q) for (var who in replied) markQueue_(q, who, 'queued', 'cancelled reply');
+    // keep the seen list small: only ids from the last 3 days stay relevant
+    var keys = Object.keys(seen);
+    if (keys.length > 2000) { var keep = {}; keys.slice(-1000).forEach(function (k) { keep[k] = 1; }); seen = keep; }
+    props.setProperty('seen', JSON.stringify(seen));
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function markQueue_(q, email, fromStatus, toStatus) {
+  q.rows.forEach(function (r, i) {
+    if (String(r[q.col['To']]).toLowerCase() === email && String(r[q.col['Status']]) === fromStatus) {
+      q.sh.getRange(i + 2, q.col['Status'] + 1).setValue(toStatus);
+      r[q.col['Status']] = toStatus;
+    }
+  });
+}
+
+function setup() {
+  ScriptApp.getProjectTriggers().forEach(function (t) { ScriptApp.deleteTrigger(t); });
+  ScriptApp.newTrigger('sendDue').timeBased().everyMinutes(5).create();
+  ScriptApp.newTrigger('watchReplies').timeBased().everyMinutes(15).create();
+  return 'triggers set for ' + me_();
+}

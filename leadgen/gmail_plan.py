@@ -1,0 +1,181 @@
+"""Gmail send planner (3 Dec 2026, Ayo "start building the gmail sender"). Runs once each weekday before the send window.
+
+Picks drafts Ayo ticked (Approve) that passed the fact check, gives each one a Scouting Gmail account and a random time
+inside today's window, and writes them to the Send queue tab. The Apps Script in each account (gmail/sender.gs) sends
+only its own queued rows when their time comes, then writes back. Nothing is sent from here.
+
+Rules (TASKS.md, agreed with Ayo 3 Dec):
+  1. Only rows with Approve ticked AND Fact check PASS dated within 3 days. Older PASS = fact_check runs again now;
+     a FAIL clears nothing, it marks Fact check FAIL and the row is not queued.
+  2. contacted.blocked() must be '' (never contacted, not Never Contact, no reply), checked again here.
+  3. Ramp per account per weekday: week of 30 Nov 1, 7 Dec 2, 14 Dec 3, 21 Dec 5, 28 Dec 8, 4 Jan 12, then 15.
+     Every queued row of the day (follow ups too) counts; follow ups were queued first, first emails fill what is left.
+     Hold: bounces over 3 percent of the last 7 days' sends keeps last week's number.
+  4. Random minute between 15:00 and 19:30 Lagos (UTC+1), at least 25 minutes between two sends of one account,
+     Monday to Friday only.
+PUBLIC REPO: prints counts only.
+
+  python3 gmail_plan.py           plan today
+  python3 gmail_plan.py --dry     show counts, write nothing
+"""
+import argparse, datetime as dt, json, os, random, re, site, sys
+
+sys.path.insert(0, site.getusersitepackages())
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import sheetstore as S, contacted as C, fact_check as F, email_gate as G, sheet
+
+CONTROL = 'Sender control'   # B1 on/off switch; A5:A14 = the sending Gmail accounts in order (private: never in this public repo)
+TABS = ('Email and Socials', 'Email Only')
+QUEUE = 'Send queue'
+QHEAD = ['Id', 'Kind', 'Lead row', 'To', 'From', 'Subject', 'Body', 'Send at (UTC)', 'Status', 'Sent at (UTC)',
+         'Message id', 'Thread id', 'Planned on', 'Note']
+RAMP_START = dt.date(2026, 11, 30)
+RAMP = [1, 2, 3, 5, 8, 12]
+CAP = 15
+WINDOW = (15 * 60, 19 * 60 + 30)    # Lagos minutes
+GAP = 25
+LAGOS = dt.timedelta(hours=1)
+TRUE = {'true', 'yes', 'y', 'x', '1', 'ok', 'approved', '✓', '✔', '✅'}
+
+
+def log(*a):
+    print('PUBLIC:', *a, flush=True)
+
+
+def accounts():
+    v = sheet._call('GET', sheet.API + S.SID + '/values/' + sheet._rng(CONTROL, 'A5:A30')).get('values', [])
+    acc = [r[0].strip().lower() for r in v if r and '@' in r[0]]
+    if not acc:
+        sys.exit('no sending accounts listed in Sender control A5')
+    return acc
+
+
+def ensure_tab(title, head):
+    have = {s['properties']['title'] for s in sheet._call('GET', sheet.API + S.SID + '?fields=sheets(properties(title))')['sheets']}
+    if title not in have:
+        sheet._call('POST', sheet.API + S.SID + ':batchUpdate', {'requests': [{'addSheet': {'properties': {
+            'title': title, 'gridProperties': {'frozenRowCount': 1}}}}]})
+        sheet._call('PUT', sheet.API + S.SID + '/values/' + sheet._rng(title, 'A1') + '?valueInputOption=RAW', {'values': [head]})
+    return S.ensure_columns(title, head)
+
+
+def ramp_cap(day, bounce_hold):
+    wk = max(0, (day - RAMP_START).days // 7)
+    if bounce_hold:
+        wk = max(0, wk - 1)
+    return RAMP[wk] if wk < len(RAMP) else CAP
+
+
+def pass_date(fc):
+    m = re.match(r'PASS (\d{4}-\d{2}-\d{2})', fc or '')
+    return dt.date.fromisoformat(m.group(1)) if m else None
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--dry', action='store_true')
+    ap.add_argument('--date', default='')       # testing only
+    a = ap.parse_args()
+    now = dt.datetime.utcnow()
+    day = dt.date.fromisoformat(a.date) if a.date else (now + LAGOS).date()
+    if day.weekday() >= 5:
+        log('weekend, nothing planned'); return
+    ensure_tab(QUEUE, QHEAD)
+    ACCOUNTS = accounts()
+    queue = S.rows(QUEUE)
+    # bounce hold over the last 7 days
+    since = now - dt.timedelta(days=7)
+    sent7 = [f for _r, f in queue if f.get('Status') == 'sent' and (f.get('Sent at (UTC)') or '') >= since.strftime('%Y-%m-%d')]
+    bounces = [f for _r, f in queue if f.get('Status') == 'bounced' and (f.get('Sent at (UTC)') or '') >= since.strftime('%Y-%m-%d')]
+    hold = bool(sent7) and len(bounces) / max(1, len(sent7) + len(bounces)) > 0.03
+    cap = ramp_cap(day, hold)
+    # load per account today (Lagos day) from every row that will or did go out today
+    load, times = {x: 0 for x in ACCOUNTS}, {x: [] for x in ACCOUNTS}
+    queued_to = set()
+    for _r, f in queue:
+        st = f.get('Status', '')
+        if st.startswith('cancel') or st.startswith('fail'):
+            continue
+        queued_to.add((f.get('To') or '').lower())
+        try:
+            t = dt.datetime.fromisoformat((f.get('Send at (UTC)') or '').replace('Z', ''))
+        except ValueError:
+            continue
+        acct = (f.get('From') or '').lower()
+        if (t + LAGOS).date() == day and acct in load:
+            load[acct] += 1
+            times[acct].append((t + LAGOS).hour * 60 + (t + LAGOS).minute)
+    room = sum(max(0, cap - n) for n in load.values())
+    log(f'cap per account today {cap}{" (held, bounces)" if hold else ""} | already queued today {sum(load.values())} | room {room}')
+    if not room:
+        return
+    idx = C.index()
+    picks, refact, failed_fc = [], 0, []
+    for tab in TABS:
+        for rid, f in S.rows(tab):
+            if (f.get('Approve') or '').strip().lower() not in TRUE or not f.get('Draft email'):
+                continue
+            if not (f.get('Writer status') or '').startswith('drafted'):
+                continue
+            em = (f.get('Email') or '').strip().lower()
+            if em in queued_to or C.blocked(f, idx):
+                continue
+            d = {'row': rid, 'to': em, 'subject': f.get('Draft subject', ''), 'body': f.get('Draft email', '')}
+            if G.check(d):
+                failed_fc.append((rid, 'shape gate: ' + '; '.join(G.check(d))[:300], f)); continue
+            pd = pass_date(f.get('Fact check'))
+            if not pd or (day - pd).days > 3:
+                refact += 1
+                d['claims'] = json.loads(f.get('Claims JSON') or '[]')
+                d['angle'] = f.get('Angle', '')
+                errs = F.check(d)
+                if errs:
+                    failed_fc.append((rid, 'FAIL ' + day.isoformat() + ': ' + ' | '.join(errs)[:300], f)); continue
+                f['Fact check'] = 'PASS ' + day.isoformat()
+            picks.append((rid, f, d))
+    random.shuffle(picks)
+    rows_out, lead_ups = [], []
+    nid = len(queue) + 1
+    for rid, f, d in picks:
+        free = [x for x in ACCOUNTS if load[x] < cap]
+        if not free:
+            break
+        acct = min(free, key=lambda x: (load[x], random.random()))
+        for _try in range(200):
+            m = random.randint(*WINDOW)
+            if all(abs(m - t) >= GAP for t in times[acct]):
+                break
+        else:
+            continue
+        lagos = dt.datetime.combine(day, dt.time(m // 60, m % 60))
+        utc = lagos - LAGOS
+        if utc < now + dt.timedelta(minutes=10):     # never plan into the past
+            continue
+        load[acct] += 1
+        times[acct].append(m)
+        rows_out.append([f'q{nid:04d}', 'first', rid, d['to'], acct, d['subject'], d['body'], utc.strftime('%Y-%m-%dT%H:%MZ'),
+                         'queued', '', '', '', day.isoformat(), ''])
+        nid += 1
+        lead_ups.append((rid, {'Writer status': f'queued {day.isoformat()}', 'Fact check': f['Fact check']},
+                         {'Website': f.get('Website'), 'Email': f.get('Email')}))
+    for rid, why, f in failed_fc:
+        lead_ups.append((rid, {'Fact check': why if why.startswith('FAIL') else f.get('Fact check', ''),
+                               'Writer status': 'needs a look ' + day.isoformat()},
+                         {'Website': f.get('Website'), 'Email': f.get('Email')}))
+    log(f'approved and ready {len(picks)} | fact checks re run {refact} | failed checks {len(failed_fc)} | queued now {len(rows_out)}')
+    if a.dry:
+        return
+    if rows_out:
+        sheet._call('POST', sheet.API + S.SID + '/values/' + sheet._rng(QUEUE, 'A1') + ':append?valueInputOption=RAW',
+                    {'values': rows_out})
+    if lead_ups:
+        S.patch(lead_ups)
+    back = {f.get('Id') for _r, f in S.rows(QUEUE)}
+    ok = sum(1 for r in rows_out if r[0] in back)
+    log(f'queue rows read back {ok} of {len(rows_out)}')
+    if ok != len(rows_out):
+        sys.exit('read back mismatch')
+
+
+if __name__ == '__main__':
+    main()

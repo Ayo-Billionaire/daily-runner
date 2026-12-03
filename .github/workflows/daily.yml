@@ -17,7 +17,7 @@ jobs:
   run:
     # PUBLIC REPO: only PUBLIC: lines reach the log; the rest goes to the encrypted artifact.
     runs-on: ${{ inputs.runner || vars.RUNNER || 'ubuntu-24.04' }}
-    timeout-minutes: 10
+    timeout-minutes: 20   # 3 Dec: the Gmail planner re-runs fact checks after the sync
     env:
       AIRTABLE_TOKEN: ${{ secrets.AIRTABLE_TOKEN }}
       RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
@@ -45,6 +45,15 @@ jobs:
           set -e
           grep '^PUBLIC:' ../run.log || true
           exit $RC
+      - name: Plan Gmail sends
+        # 3 Dec 2026 (Ayo "start building the gmail sender"): after the sync, ticked drafts that pass the fact check go to the
+        # Send queue tab; the Apps Script in each Scouting Gmail sends them in the 15:00 to 19:30 Lagos window. A failure here
+        # never fails the DM sync above.
+        if: ${{ inputs.job == 'sync' }}
+        working-directory: leadgen
+        run: |
+          python gmail_plan.py > ../plan.log 2>&1 && grep '^PUBLIC:' ../plan.log || { grep '^PUBLIC:' ../plan.log; echo "PUBLIC: Gmail planner failed"; cat ../plan.log >> ../run.log; (cd ../dmsender && python3 -c "from common import email, run_link; email('Gmail planner ERROR', 'The Gmail send planner failed, nothing was queued today. Run: ' + run_link())") > /dev/null 2>&1; }
+          cat ../plan.log >> ../run.log
       - name: Encrypt log
         if: always()
         working-directory: dmsender

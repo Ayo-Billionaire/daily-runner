@@ -33,7 +33,10 @@ def sheet_and_inbox_keys():
                 out |= {e.lower() for e in C.EMAIL_RE.findall(r.get(c) or '')}
         return out
     for tab in ('Replied Yes', 'Replied No', 'Gmail Replies'):
-        got = emails(C.read_all(tab), 'Email', 'From')
+        rows_t = C.read_all(tab)
+        if tab == 'Gmail Replies':   # only real replies; auto replies and bounces do not stop a DM
+            rows_t = [r for r in rows_t if (r.get('Kind') or 'reply') == 'reply']
+        got = emails(rows_t, 'Email', 'From')
         counts[tab] = len(got); keys |= got
     rows = C.read_all('Contacted')
     if not rows:
