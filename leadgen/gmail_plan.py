@@ -1,12 +1,13 @@
 """Gmail send planner (3 Dec 2026, Ayo "start building the gmail sender"). Runs once each weekday before the send window.
 
-Picks drafts Ayo ticked (Approve) that passed the fact check, gives each one a Scouting Gmail account and a random time
+Picks every draft that passes both gates (Ayo 3 Dec: "let them go out. no need for approval"; Approve no/hold/deny = skip), gives each one a Scouting Gmail account and a random time
 inside today's window, and writes them to the Send queue tab. The Apps Script in each account (gmail/sender.gs) sends
 only its own queued rows when their time comes, then writes back. Nothing is sent from here.
 
 Rules (TASKS.md, agreed with Ayo 3 Dec):
-  1. Only rows with Approve ticked AND Fact check PASS dated within 3 days. Older PASS = fact_check runs again now;
-     a FAIL clears nothing, it marks Fact check FAIL and the row is not queued.
+  1. No approval tick needed (Ayo 3 Dec). Every draft gets the shape gate AND the live fact check again at plan time,
+     every time (a mistake costs a lot); a FAIL marks Fact check FAIL + Writer status needs a look, never queued.
+     Approve set to no / hold / deny / x out = Ayo stopped it, skipped.
   2. contacted.blocked() must be '' (never contacted, not Never Contact, no reply), checked again here.
   3. Ramp per account per weekday: week of 30 Nov 1, 7 Dec 2, 14 Dec 3, 21 Dec 5, 28 Dec 8, 4 Jan 12, then 15.
      Every queued row of the day (follow ups too) counts; follow ups were queued first, first emails fill what is left.
@@ -35,7 +36,7 @@ CAP = 15
 WINDOW = (15 * 60, 19 * 60 + 30)    # Lagos minutes
 GAP = 25
 LAGOS = dt.timedelta(hours=1)
-TRUE = {'true', 'yes', 'y', 'x', '1', 'ok', 'approved', '✓', '✔', '✅'}
+HOLD = {'no', 'n', 'hold', 'deny', 'denied', 'stop', 'false', '0'}
 
 
 def log(*a):
@@ -113,7 +114,7 @@ def main():
     picks, refact, failed_fc = [], 0, []
     for tab in TABS:
         for rid, f in S.rows(tab):
-            if (f.get('Approve') or '').strip().lower() not in TRUE or not f.get('Draft email'):
+            if (f.get('Approve') or '').strip().lower() in HOLD or not f.get('Draft email'):
                 continue
             if not (f.get('Writer status') or '').startswith('drafted'):
                 continue
@@ -123,8 +124,7 @@ def main():
             d = {'row': rid, 'to': em, 'subject': f.get('Draft subject', ''), 'body': f.get('Draft email', '')}
             if G.check(d):
                 failed_fc.append((rid, 'shape gate: ' + '; '.join(G.check(d))[:300], f)); continue
-            pd = pass_date(f.get('Fact check'))
-            if not pd or (day - pd).days > 3:
+            if True:   # live fact check every time, no approval behind it any more
                 refact += 1
                 d['claims'] = json.loads(f.get('Claims JSON') or '[]')
                 d['angle'] = f.get('Angle', '')
