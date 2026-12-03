@@ -21,6 +21,9 @@ def _key():
         raw = open(os.path.expanduser(os.environ['GOOGLE_SA_KEY_FILE'])).read()
     if not raw:
         raise RuntimeError('no GOOGLE_SA_KEY')
+    if not raw.startswith('{'):            # 3 Dec: cloud environment variables take one line, so the key may come base64 encoded
+        import base64
+        raw = base64.b64decode(raw).decode()
     return json.loads(raw)
 
 
