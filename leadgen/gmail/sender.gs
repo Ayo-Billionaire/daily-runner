@@ -133,7 +133,11 @@ function sendDue() {
         var msg;
         if (threadId) {   // follow up: reply inside the first email's thread
           var th = GmailApp.getThreadById(threadId);
-          msg = th.createDraftReply(body, { name: SENDER_NAME }).send();
+          // a proper reply: same thread, To = the coach, In-Reply-To/References = our first email (Gmail API).
+          // (createDraftReply goes to the last sender, which is us; reply all copies us too: both tested 3 Dec.)
+          var mine = th.getMessages().filter(function (x) { return String(x.getFrom()).toLowerCase().indexOf(me) >= 0; });
+          if (!mine.length) throw new Error('no message of ours in the thread, follow up not sent');
+          msg = sendReply_(th.getId(), mine[0], to, subj, body);
         } else {
           msg = GmailApp.createDraft(to, subj, body, { name: SENDER_NAME }).send();
         }
@@ -154,6 +158,18 @@ function sendDue() {
   } finally {
     lock.releaseLock();
   }
+}
+
+function sendReply_(threadId, orig, to, subj, body) {
+  var mid = orig.getHeader('Message-ID') || orig.getHeader('Message-Id');
+  if (!mid) throw new Error('first email has no Message-ID, follow up not sent');
+  var b64 = function (s) { return Utilities.base64Encode(s, Utilities.Charset.UTF_8); };
+  var raw = 'From: "' + SENDER_NAME + '" <' + me_() + '>\r\n' + 'To: ' + to + '\r\n' +
+    'Subject: =?UTF-8?B?' + b64(subj) + '?=\r\n' + 'In-Reply-To: ' + mid + '\r\n' + 'References: ' + mid + '\r\n' +
+    'MIME-Version: 1.0\r\nContent-Type: text/plain; charset=UTF-8\r\nContent-Transfer-Encoding: base64\r\n\r\n' + b64(body);
+  var res = Gmail.Users.Messages.send({ raw: Utilities.base64EncodeWebSafe(raw, Utilities.Charset.UTF_8), threadId: threadId }, 'me');
+  if (res.threadId !== threadId) console.log('follow up left the thread');
+  return GmailApp.getMessageById(res.id);
 }
 
 // the thread of the first email this account sent to `to` (subject match without Re:), else the oldest one to them
