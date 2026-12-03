@@ -29,7 +29,9 @@ BIZ = (r"(executive|leadership|leaders|career|business|sales|small[- ]business|e
 RIGHT = re.compile(r"\b(coach|coaching|coaches)\b[^|\n]{0,60}?\b" + BIZ + r"\b|\b" + BIZ + r"\b[^|\n]{0,60}?\b(coach|coaching|coaches)\b", re.I)
 WRONG = re.compile(r"\b(life coach|mindset|spiritual|soul|health|wellness|fitness|nutrition|weight|relationship|dating|marriage|"
                    r"parent|kids|moms?\b|mama|therap|trauma|manifest|astrolog|tarot|reiki|yoga|crypto|forex|trading|"
-                   r"agency|saas|software|real estate|mlm)", re.I)
+                   r"agency|saas|software|real estate|mlm|"
+                   # 3 Dec: an AI voice agent seller passed as a sales coach
+                   r"ai (voice|agent|receptionist|sales)|voice agent|receptionist|chatbot|automation|demo:)", re.I)
 SKIP_HOSTS = re.compile(r"threads\.(com|net)|instagram\.com|facebook\.com|fb\.me|meta\.com|tiktok\.com|youtube\.com|youtu\.be|"
                         r"x\.com|twitter\.com|linkedin\.com|spotify\.com|apple\.com")
 
@@ -122,6 +124,10 @@ def lead_handles():
 
 def coach_type(bio):
     b = bio.lower()
+    # 3 Dec: 'Career Transition Coach, former tech HR Executive' came out Executive. The word in front of 'coach' wins first.
+    m = re.search(r'\b(executive|leadership|career|job search|sales|business)\b[\w &/-]{0,25}?\bcoach', b)
+    if m:
+        return {'job search': 'Career'}.get(m.group(1), m.group(1).title())
     for word, typ in (('executive', 'Executive'), ('leadership', 'Leadership'), ('career', 'Career'), ('job search', 'Career'),
                       ('sales', 'Sales')):
         if word in b:
@@ -154,18 +160,25 @@ def run_intake(a):
         try:
             C.goto(page, 'https://www.threads.com/')
             if True:                    # 2 Dec: search every run and check its hits FIRST (lead tables gave 1 fit in 479)
-                for k in range(3):
+                # 3 Dec: one run found 3 new handles (recent tab only, 3 terms). Top results gave 24 accounts for 'executive coach' vs 14 on
+                # recent, so read both tabs for 6 terms a run.
+                for k in range(6):
                     term = TERMS[(st.get('term', 0) + k) % len(TERMS)]
-                    C.goto(page, 'https://www.threads.com/search?q=' + urllib.parse.quote(term) + '&serp_type=default&filter=recent')
-                    found = page.evaluate(JS_SEARCH)
+                    found = {}
+                    for tab in ('&filter=recent', ''):
+                        C.goto(page, 'https://www.threads.com/search?q=' + urllib.parse.quote(term) + '&serp_type=default' + tab)
+                        for h, d in page.evaluate(JS_SEARCH).items():
+                            if d > found.get(h, ''):
+                                found[h] = d
+                        time.sleep(random.randint(4, 9))
                     cut = (today - dt.timedelta(days=30)).isoformat()
                     fresh = [h for h, d in found.items() if d >= cut and h.lower() not in have and h.lower() not in seen
                              and h.lower() not in bad and h != C.ME]
                     known = {x for x, _ in pool}
                     pool = [(h.lower(), 'search: ' + term) for h in fresh if h.lower() not in known] + pool
                     time.sleep(random.randint(5, 12))
-                st['term'] = (st.get('term', 0) + 3) % len(TERMS)
-            print(f'PUBLIC: intake pool {len(pool)}')
+                st['term'] = (st.get('term', 0) + 6) % len(TERMS)
+            print(f'PUBLIC: intake pool {len(pool)} (from Threads search {sum(1 for _, s_ in pool if s_.startswith("search"))})')
             bios = 0
             for h, src in pool:
                 if len(added) >= room or looked >= MAX_LOOK or bios >= BIO_CAP:
