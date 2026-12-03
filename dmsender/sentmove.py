@@ -92,8 +92,65 @@ def run():
         if not YES:
             log('DRY RUN, nothing changed')
         return
-    tid = sent_table_id()
     base = a['base']
+    if os.environ.get('LEAD_SHEET_ID'):
+        ok = to_sheet(ready)
+    else:
+        ok = to_airtable(ready, base)
+    # 3. delete the originals (frees room in the full Airtable base)
+    by = {}
+    for p in ok:
+        by.setdefault(p['r']['tid'], []).append(p['r']['id'])
+    for t, ids in by.items():
+        for i in range(0, len(ids), 10):
+            _at('DELETE', f'{base}/{t}?' + urllib.parse.urlencode([('records[]', x) for x in ids[i:i + 10]]))
+    log('moved to Sent:', len(ok))
+
+
+# 3 Dec 2026 (Ayo: "we are now using google sheet"): the lead base is over Airtable's 1,000 record cap, so creating Sent rows
+# there failed every tick (422 TOO_MANY_RECORDS_IN_BASE). Sent rows now go to a `Sent` tab in the Coach Leads sheet.
+SENT_COLS = KEEP + ['Channel', 'Sent on', 'Campaign', 'Original table', 'Original record ID']
+
+
+def to_sheet(ready):
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'leadgen'))
+    import sheet
+    sid = os.environ['LEAD_SHEET_ID']
+    meta = sheet._call('GET', sheet.API + sid + '?fields=sheets(properties(title))')
+    if 'Sent' not in {s['properties']['title'] for s in meta.get('sheets', [])}:
+        sheet._call('POST', sheet.API + sid + ':batchUpdate', {'requests': [{'addSheet': {'properties': {'title': 'Sent'}}}]})
+    head = (sheet._call('GET', sheet.API + sid + '/values/' + sheet._rng('Sent', 'A1:Z1')).get('values') or [[]])[0]
+    if not head:
+        head = SENT_COLS
+        sheet._call('PUT', sheet.API + sid + '/values/' + sheet._rng('Sent', 'A1') + '?valueInputOption=RAW', {'values': [head]})
+        log('created Sent tab in the sheet')
+    # The tab copied from Airtable on 2 Dec has its own column order (it starts with Airtable record ID + created): write by name.
+    missing = [c for c in SENT_COLS if c not in head]
+    if missing:
+        raise RuntimeError(f'Sent tab lacks columns {missing}; originals NOT touched')
+    have = {x.get('Original record ID') for x in sheet.read(sid, 'Sent')}
+    vals = []
+    for p in ready:
+        if p['r']['id'] in have:          # copied by an earlier tick whose delete step failed: do not copy twice
+            continue
+        f = p['r']['f']
+        row = {k: f.get(k, '') for k in KEEP}
+        row.update({'Channel': p['channel'], 'Sent on': p['sent_on'], 'Campaign': p['campaign'],
+                    'Original table': p['r']['table'], 'Original record ID': p['r']['id']})
+        vals.append([str(row.get(c, '') or '')[:45000] for c in head])
+    if vals:
+        sheet._call('POST', sheet.API + sid + '/values/' + sheet._rng('Sent', 'A1')
+                    + ':append?valueInputOption=RAW&insertDataOption=INSERT_ROWS', {'values': vals})
+    have = {x.get('Original record ID') for x in sheet.read(sid, 'Sent')}
+    ok = [p for p in ready if p['r']['id'] in have]
+    log('copies verified in the sheet Sent tab:', len(ok), 'of', len(ready))
+    if len(ok) != len(ready):
+        raise RuntimeError(f'only {len(ok)} of {len(ready)} copies verified; originals NOT deleted')
+    return ok
+
+
+def to_airtable(ready, base):
+    tid = sent_table_id()
     # 1. copy
     for i in range(0, len(ready), 10):
         recs = []
@@ -119,14 +176,7 @@ def run():
     log('copies verified in Sent:', len(ok), 'of', len(ready))
     if len(ok) != len(ready):
         raise RuntimeError(f'only {len(ok)} of {len(ready)} copies verified; originals NOT deleted')
-    # 3. delete the originals
-    by = {}
-    for p in ok:
-        by.setdefault(p['r']['tid'], []).append(p['r']['id'])
-    for t, ids in by.items():
-        for i in range(0, len(ids), 10):
-            _at('DELETE', f'{base}/{t}?' + urllib.parse.urlencode([('records[]', x) for x in ids[i:i + 10]]))
-    log('moved to Sent:', len(ok))
+    return ok
 
 
 if __name__ == '__main__':
