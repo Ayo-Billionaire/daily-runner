@@ -21,6 +21,10 @@ class Stop(Exception):
     """Meta pushed back: stop sending for the rest of the day."""
 
 
+class TestReady(Exception):
+    """--test-tag run: the chat box for this coach is open and checked; stop before typing a single key."""
+
+
 class Skip(Exception):
     """This one coach cannot be messaged; move on."""
 
@@ -378,8 +382,18 @@ def open_chat(page, item):
     return box
 
 
+TEST_NO_TYPE = False
+
+
+def tag_of(item):
+    import hashlib
+    return hashlib.sha1(item['key'].encode()).hexdigest()[:10]
+
+
 def send_one(page, item):
     box = open_chat(page, item)
+    if TEST_NO_TYPE:
+        raise TestReady('chat box is open and checked; stopped before typing (test run)')
     first_sentence = item['dm'].split('\n\n')[1][:60] if '\n\n' in item['dm'] else item['dm'][:60]
     try:
         if page.get_by_text(first_sentence, exact=False).count() > 0:
@@ -473,7 +487,10 @@ def main():
     ap.add_argument('--dry-run', action='store_true')
     ap.add_argument('--only')
     ap.add_argument('--force', action='store_true', help='ignore day/window/cap (manual test only)')
+    ap.add_argument('--test-tag', help='manual test: open ONLY the coach with this tag (sha1 of key, 10 chars) and never type')
     a = ap.parse_args()
+    global TEST_NO_TYPE
+    TEST_NO_TYPE = bool(a.test_tag)
     sent = load('sent.json', {})
     q = load('queue.json', {'items': []})
     pause = load('pause.json', {})
@@ -492,6 +509,8 @@ def main():
         n = a.limit if a.force else min(a.limit, n)
     enabled = CFG.get('platforms_enabled', ['instagram', 'facebook'])
     items = pick([i for i in q['items'] if i['key'] not in sent and (a.force or i['platform'] in enabled) and (not a.only or i['platform'] == a.only)], sent, n)
+    if a.test_tag:
+        items = [i for i in q['items'] if tag_of(i) == a.test_tag][:1]
     if a.limit is not None:
         items = items[:a.limit]  # a manual limit caps ALL messages, follow-up platforms included (18 Nov test sent 2 on limit 1)
     print(f'cap {cap} coaches, new coaches today {done}, this run {len(items)} messages')
@@ -533,6 +552,10 @@ def main():
                 sent[item['key']] = {'rid': item['id'], 'tid': item['tid'], 'business': item['business'], 'platform': item['platform'],
                                     'date': today(), 'at': now().isoformat(timespec='seconds'), 'status': 'sent', 'ticked': False}
                 results.append(f"SENT  {item['platform']:9} {item['business']}")
+            except TestReady as e:
+                print('TEST', item['business'], str(e))
+                print('PUBLIC: test run, box ready, nothing typed')
+                shot(page, f"test-{item['business']}")
             except Skip as e:
                 slow = any(x in str(e) for x in ('message box did not appear', 'could not read the coach name'))
                 att = load('attempts.json', {})

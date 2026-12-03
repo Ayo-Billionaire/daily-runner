@@ -8,6 +8,7 @@ on:
       only: { description: 'instagram, facebook, or blank for both', default: '' }
       dry_run: { description: 'true = list only, send nothing', default: 'true' }
       force: { description: 'true = ignore day/window/cap', default: 'false' }
+      test_tag: { description: 'manual test: open only this coach (tag) and never type', default: '' }
 permissions:
   contents: write
 concurrency:
@@ -85,6 +86,7 @@ jobs:
           [ -n "${{ inputs.only }}" ] && ARGS="$ARGS --only ${{ inputs.only }}"
           [ "${{ inputs.dry_run }}" = "true" ] && ARGS="$ARGS --dry-run"
           [ "${{ inputs.force }}" = "true" ] && ARGS="$ARGS --force"
+          [ -n "${{ inputs.test_tag }}" ] && ARGS="$ARGS --test-tag ${{ inputs.test_tag }}"
           cat /tmp/tsping.log > ../run.log 2>/dev/null || true
           set +e
           python send.py $ARGS >> ../run.log 2>&1
