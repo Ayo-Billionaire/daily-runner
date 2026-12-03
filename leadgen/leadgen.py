@@ -841,7 +841,8 @@ def main():
         if LEAD_SHEET:
             import sheet
             sheet.ensure(LEAD_SHEET)
-            for tab in sheet.TABS:
+            # 3 Dec: finished leads now move to the sheet tab Sent (sentmove.py), so the finder must read it too
+            for tab in sheet.TABS + ['Sent']:
                 for f in sheet.read(LEAD_SHEET, tab):
                     if f.get('Email'): have_em.add(f['Email'].lower())
                     if f.get('Website'): have_dom.add(root(dom(f['Website'])))
