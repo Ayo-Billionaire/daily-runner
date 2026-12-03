@@ -23,7 +23,7 @@ import argparse, datetime as dt, json, os, random, re, site, sys
 
 sys.path.insert(0, site.getusersitepackages())
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import sheetstore as S, contacted as C, fact_check as F, email_gate as G, sheet
+import sheetstore as S, contacted as C, fact_check as F, email_gate as G, sheet, gmail_followups as FU
 
 CONTROL = 'Sender control'   # B1 on/off switch; A5:A14 = the sending Gmail accounts in order (private: never in this public repo)
 TABS = ('Email and Socials', 'Email Only')
@@ -106,6 +106,51 @@ def main():
         if (t + LAGOS).date() == day and acct in load:
             load[acct] += 1
             times[acct].append((t + LAGOS).hour * 60 + (t + LAGOS).minute)
+    # follow ups first (they take the day's slots before new first emails): same account, same thread
+    lead_rows = {rid: f for tab in TABS for rid, f in S.rows(tab)}
+    stop = set()
+    for tab, cols in (('Gmail Replies', ('Email', 'From')), ('Replied Yes', ('Email', 'From')), ('Replied No', ('Email', 'From'))):
+        try:
+            for _r, f in S.rows(tab):
+                if tab == 'Gmail Replies' and (f.get('Kind') or 'reply') not in ('reply', 'bounce'):
+                    continue
+                for c in cols:
+                    stop |= {e.lower() for e in C.EMAIL_RE.findall(f.get(c) or '')}
+        except Exception:
+            pass
+    for _r, f in S.rows('Contacted'):
+        if f.get('Never contact') == 'YES' and f.get('Email'):
+            stop.add(f['Email'].strip().lower())
+    fus, fn = FU.due(queue, day, stop, lead_rows, HOLD)
+    page = FU.page_ok() if any(x['kind'] == 'fu1' for x in fus) else True
+    if not page:
+        log('follow up 1 held today: a fact it states is missing from the live page')
+        fus = [x for x in fus if x['kind'] != 'fu1']
+    fu_rows = []
+    nid = len(queue) + 1
+    for x in fus:
+        acct = x['from']
+        if acct not in load or load[acct] >= cap:
+            continue
+        for _try in range(200):
+            m = random.randint(*WINDOW)
+            if all(abs(m - t) >= GAP for t in times[acct]):
+                break
+        else:
+            continue
+        utc = dt.datetime.combine(day, dt.time(m // 60, m % 60)) - LAGOS
+        if utc < now + dt.timedelta(minutes=10):
+            continue
+        load[acct] += 1
+        times[acct].append(m)
+        fu_rows.append([f'q{nid:04d}', x['kind'], x['lead_row'], x['to'], acct, 'Re: ' + x['subject'], x['body'],
+                        utc.strftime('%Y-%m-%dT%H:%MZ'), 'queued', '', '', x['thread'], day.isoformat(), ''])
+        nid += 1
+    log(f"follow ups: due {fn['due']} | queued {len(fu_rows)} | stopped (replied, bounced, hold) {fn['stopped']} | not due yet {fn['not yet']} | no thread id {fn['no thread']}")
+    if fu_rows and not a.dry:
+        sheet._call('POST', sheet.API + S.SID + '/values/' + sheet._rng(QUEUE, 'A1') + ':append?valueInputOption=RAW',
+                    {'values': fu_rows})
+        queue = S.rows(QUEUE)
     room = sum(max(0, cap - n) for n in load.values())
     log(f'cap per account today {cap}{" (held, bounces)" if hold else ""} | already queued today {sum(load.values())} | room {room}')
     if not room:
@@ -135,7 +180,7 @@ def main():
             picks.append((rid, f, d))
     random.shuffle(picks)
     rows_out, lead_ups = [], []
-    nid = len(queue) + 1
+    nid = max(len(queue) + 1, nid)
     for rid, f, d in picks:
         free = [x for x in ACCOUNTS if load[x] < cap]
         if not free:
