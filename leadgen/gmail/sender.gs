@@ -167,7 +167,7 @@ function watchReplies() {
     var props = PropertiesService.getUserProperties();
     var seen = JSON.parse(props.getProperty('seen') || '{}');
     var RH = ['Email', 'Account', 'Received (UTC)', 'Kind', 'Subject', 'Snippet', 'Thread id', 'Message id'];
-    var threads = GmailApp.search('in:anywhere newer_than:3d -in:sent -in:drafts', 0, 100);
+    var threads = GmailApp.search('in:anywhere newer_than:3d', 0, 200)   // a reply thread always holds our sent email, so never filter on in:sent; messages from me are skipped below;
     var replied = {};
     threads.forEach(function (th) {
       th.getMessages().forEach(function (m) {
