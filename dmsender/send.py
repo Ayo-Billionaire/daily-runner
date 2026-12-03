@@ -115,11 +115,26 @@ def shot(page, name):
     return p
 
 
+CANT_MESSAGE = re.compile(r"can.t message this account|can.t reply to this conversation|isn.t receiving messages|"
+                         r"this person isn.t available|you can.t send messages", re.I)
+
+
+def box_ok(box):
+    """3 Dec 2026 (PowerUP Coaching, 19 crashed runs): Facebook drew a 'Write to' box, then swapped it for
+    'You can't message this account' while we typed. Never type a key unless the box is still there and focused."""
+    try:
+        return bool(box.is_visible(timeout=2000)) and bool(box.evaluate('e => e === document.activeElement || e.contains(document.activeElement)'))
+    except Exception:
+        return False
+
+
 def type_dm(page, box, dm):
     box.click()
     paras = [p.strip() for p in dm.split('\n\n') if p.strip()]
     for i, p in enumerate(paras):
         for line_i, line in enumerate(p.split('\n')):
+            if not box_ok(box):
+                raise Skip('message box went away while typing (Facebook: cannot message this account?); stopped typing')
             if line_i:
                 page.keyboard.press('Shift+Enter')
             page.keyboard.type(line, delay=random.randint(18, 45))
@@ -127,7 +142,10 @@ def type_dm(page, box, dm):
             page.keyboard.press('Shift+Enter')
             page.keyboard.press('Shift+Enter')
         time.sleep(random.uniform(0.4, 1.2))
-    typed = box.inner_text().replace(' ', ' ')
+    try:
+        typed = box.inner_text(timeout=5000).replace(' ', ' ')
+    except Exception:
+        raise Skip('message box went away after typing; nothing sent')
     last = paras[-1]
     if paras[0] not in typed or last not in typed:
         raise Skip('typed text did not land in the message box as written')
@@ -343,6 +361,14 @@ def open_chat(page, item):
                 box = find_fb_box(page, name, wait=25)
         if box is None:
             raise Skip(f'message box did not appear (no Messenger box labelled Write to {name})')
+        time.sleep(random.uniform(2, 3))   # let Facebook finish drawing the chat; it may replace the box with a notice
+        try:
+            notice = in_chat_window(box, "can't message") or in_chat_window(box, 'can\u2019t message') or \
+                bool(CANT_MESSAGE.search(page.locator('body').inner_text(timeout=5000)))
+        except Exception:
+            notice = True   # the box was detached while checking: treat as not messageable
+        if notice or not box.is_visible():
+            raise Skip('Facebook says this account cannot be messaged (needs a friend request); nothing typed')
         return box
     box = find_box(page)
     if box is None:
