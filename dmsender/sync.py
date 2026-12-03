@@ -13,7 +13,7 @@ def platforms_of(f):
 
 
 AUTO_SUBJ = re.compile(r'automatic reply|auto.?reply|out of (the )?office|away from|on vacation|undeliverable|delivery (status|failure)|returned mail', re.I)
-GMAIL_REPLY_WATCH_LIVE = False   # 3 Dec: Gmail inbox replies are not read yet, so coaches emailed from the Scouting Gmails get no DM until it is
+GMAIL_REPLY_WATCH_LIVE = True    # 3 Dec: Apps Script watchReplies runs every 15 min in all 10 Scouting Gmails and fills Gmail Replies
 
 
 def sheet_and_inbox_keys():
