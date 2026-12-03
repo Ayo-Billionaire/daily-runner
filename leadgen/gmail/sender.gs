@@ -152,6 +152,11 @@ function sendDue() {
 
 var AUTO_RE = /out of (the )?office|automatic reply|auto.?reply|away from|on vacation|on leave|autoresponder|thank you for (your )?(email|message|reaching)/i;
 
+function addrs_(s) { return (String(s || '').toLowerCase().match(/[\w.+-]+@[\w-]+\.[\w.-]+/g) || []); }
+
+// A coach often answers from another address than the one we wrote to (Betty and Cathy did, 2 Dec), so a reply is ANY
+// incoming message in a thread where this account wrote to someone we emailed; it is logged under the address we wrote to
+// (Email) and the address it came from (From). Both stop DMs.
 function watchReplies() {
   var lock = LockService.getUserLock();
   if (!lock.tryLock(20000)) return;
@@ -166,35 +171,42 @@ function watchReplies() {
     if (gs) gs.rows.forEach(function (r) { if (String(r[gs.col['From']]).toLowerCase() === me) ours[String(r[gs.col['Email']]).toLowerCase()] = 1; });
     var props = PropertiesService.getUserProperties();
     var seen = JSON.parse(props.getProperty('seen') || '{}');
-    var RH = ['Email', 'Account', 'Received (UTC)', 'Kind', 'Subject', 'Snippet', 'Thread id', 'Message id'];
-    var threads = GmailApp.search('in:anywhere newer_than:3d', 0, 200)   // a reply thread always holds our sent email, so never filter on in:sent; messages from me are skipped below;
+    var RH = ['Email', 'From', 'Account', 'Received (UTC)', 'Kind', 'Subject', 'Snippet', 'Thread id', 'Message id'];
+    var threads = GmailApp.search('in:anywhere newer_than:3d', 0, 200);   // never filter on in:sent: a reply thread always holds our email
     var replied = {};
     threads.forEach(function (th) {
-      th.getMessages().forEach(function (m) {
+      var msgs = th.getMessages();
+      var lead = '';   // the person this account wrote to in this thread
+      msgs.forEach(function (m) {
+        if (addrs_(m.getFrom())[0] !== me) return;
+        addrs_(m.getTo() + ',' + m.getCc()).forEach(function (e) { if (!lead && ours[e]) lead = e; });
+      });
+      msgs.forEach(function (m) {
         var id = m.getId();
         if (seen[id]) return;
-        var from = (String(m.getFrom()).match(/[\w.+-]+@[\w-]+\.[\w.-]+/) || [''])[0].toLowerCase();
+        var from = addrs_(m.getFrom())[0] || '';
         if (!from || from === me) return;
-        var kind = '', who = from, subj = m.getSubject() || '';
+        var kind = '', who = '', subj = m.getSubject() || '';
         if (/mailer-daemon|postmaster/.test(from)) {
-          var failed = m.getHeader('X-Failed-Recipients') || ((m.getPlainBody() || '').match(/[\w.+-]+@[\w-]+\.[\w.-]+/g) || []).filter(function (e) { return ours[e.toLowerCase()]; })[0] || '';
-          who = String(failed).toLowerCase().trim();
-          if (!ours[who]) return;
-          kind = 'bounce';
-        } else if (ours[from]) {
-          kind = (m.getHeader('Auto-Submitted') && m.getHeader('Auto-Submitted') !== 'no') || AUTO_RE.test(subj) ? 'auto' : 'reply';
+          var failed = addrs_(m.getHeader('X-Failed-Recipients') + ' ' + (m.getPlainBody() || '')).filter(function (e) { return ours[e]; })[0] || lead;
+          if (!failed) return;
+          who = failed; kind = 'bounce';
+        } else if (ours[from] || lead) {
+          who = ours[from] ? from : lead;
+          var auto = m.getHeader('Auto-Submitted');
+          kind = (auto && auto !== 'no') || AUTO_RE.test(subj) ? 'auto' : 'reply';
         } else {
           return;
         }
         seen[id] = 1;
-        appendByHead_('Gmail Replies', RH, { 'Email': who, 'Account': me, 'Received (UTC)': m.getDate().toISOString().slice(0, 16) + 'Z',
-          'Kind': kind, 'Subject': subj, 'Snippet': (m.getPlainBody() || '').replace(/\s+/g, ' ').slice(0, 300), 'Thread id': th.getId(), 'Message id': id });
+        appendByHead_('Gmail Replies', RH, { 'Email': who, 'From': from, 'Account': me,
+          'Received (UTC)': m.getDate().toISOString().slice(0, 16) + 'Z', 'Kind': kind, 'Subject': subj,
+          'Snippet': (m.getPlainBody() || '').replace(/\s+/g, ' ').slice(0, 300), 'Thread id': th.getId(), 'Message id': id });
         if (kind === 'reply') replied[who] = 1;
         if (kind === 'bounce' && q) markQueue_(q, who, 'sent', 'bounced');
       });
     });
-    if (q) for (var who in replied) markQueue_(q, who, 'queued', 'cancelled reply');
-    // keep the seen list small: only ids from the last 3 days stay relevant
+    if (q) for (var w in replied) markQueue_(q, w, 'queued', 'cancelled reply');
     var keys = Object.keys(seen);
     if (keys.length > 2000) { var keep = {}; keys.slice(-1000).forEach(function (k) { keep[k] = 1; }); seen = keep; }
     props.setProperty('seen', JSON.stringify(seen));
