@@ -80,7 +80,7 @@ def site_of(page, slug, extra=''):
     import urllib.parse
     raw = page.evaluate("""() => [...document.querySelectorAll('a[href^="http"]')].map(a => a.href)""")
     links = []
-    for h in raw + [u for u in re.findall(r'https?://[^\s)\]"<>]+', extra or '')]:
+    for h in raw + [u for u in re.findall(r'(?:https?://|www\.)[^\s)\]"<>]+', extra or '')]:
         if '/redir/' in h or 'safety/go' in h:  # LinkedIn wraps outside links: take the real address
             q = urllib.parse.parse_qs(urllib.parse.urlparse(h).query)
             h = (q.get('url') or q.get('target') or [''])[0]
@@ -90,7 +90,7 @@ def site_of(page, slug, extra=''):
     print('site links found', len(links), 'raw anchors', len(raw))
     if not links:
         return {}
-    url = links[0]
+    url = links[0] if re.match(r'https?://', links[0]) else 'https://' + links[0].lstrip('/')
     out = {'url': url, 'other_links': links[1:]}
     try:
         req = urllib.request.Request(url, headers={'user-agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/124 Safari/537.36'})
