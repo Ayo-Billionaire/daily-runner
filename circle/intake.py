@@ -71,7 +71,13 @@ def fits(text):
 
 
 SKIP_HOSTS = re.compile(r"threads\.(com|net)|instagram\.com|facebook\.com|fb\.me|meta\.com|tiktok\.com|youtube\.com|youtu\.be|"
-                        r"x\.com|twitter\.com|linkedin\.com|spotify\.com|apple\.com")
+                        r"x\.com|twitter\.com|linkedin\.com|spotify\.com|apple\.com|"
+                        # 8 Dec 2026: a news article is not proof of a business (dry run 47958692713 took a nypost.com link)
+                        r"nypost\.com|nytimes\.com|cnn\.com|foxnews\.com|bbc\.|theguardian\.com|forbes\.com|cnbc\.com|"
+                        r"washingtonpost\.com|usatoday\.com|huffpost\.com|businessinsider\.com|yahoo\.com|msn\.com|"
+                        r"reuters\.com|apnews\.com|nbcnews\.com|abcnews\.|cbsnews\.com|latimes\.com|dailymail\.|"
+                        r"substack\.com|medium\.com|amazon\.|wikipedia\.org|/news/|/20\d\d/\d\d/")
+TYPE_CAP = 3             # 8 Dec 2026: at most 3 people of one kind per run, so a day's 10 are mixed
 
 JS_SEARCH = """async () => {
   const S = {}; const grab = () => document.querySelectorAll('a[href*="/post/"]').forEach(a => {
@@ -246,6 +252,12 @@ def run_intake(a):
                 kind = fits(text)
                 if not kind:
                     seen[h] = f'{today} type'
+                    continue
+                # 8 Dec 2026: dry run 47958692713 added 7 realtors of 10. At most TYPE_CAP of one kind a run; the rest are NOT
+                # marked seen, so they can join on a later day.
+                b0 = re.sub(r'\s*See the latest.*$', '', re.sub(r'^.*?Threads\s*[•·]\s*', '', text)).strip()
+                typ = coach_type(b0) if kind == 'coach' else owner_type(b0)
+                if sum(1 for r in added if r['Coach type'] == typ) >= TYPE_CAP:
                     continue
                 looked += 1
                 C.goto(page, f'https://www.threads.com/@{h}')
