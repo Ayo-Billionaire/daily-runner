@@ -483,8 +483,15 @@ def run_xact(a):
         page = ctx.new_page()
         try:
             C.goto(page, 'https://x.com/notifications', wait_time=False)
-            page.wait_for_timeout(5000)
+            try:  # 8 Dec 2026: a blank page through the phone link would pass the label check unseen
+                page.wait_for_selector('[data-testid="cellInnerDiv"], input[name="text"], [data-testid="loginButton"]', timeout=45000)
+            except Exception:
+                pass
+            page.wait_for_timeout(3000)
             check_x(page)
+            if not page.locator('[data-testid="cellInnerDiv"]').count():
+                C.shot(page, 'xblank')
+                raise C.LinkDown('X notifications never loaded, label not checked, nothing done')
             check_label(page)  # a reach label shows in notifications (17 Nov 2026)
             for r in keep_recs:
                 if lk_run <= 0 and rp_run <= 0:
@@ -703,6 +710,10 @@ def run_xlogin(a):
     with sync_playwright() as p:
         br, ctx, keep = x_browser(p)
         page = ctx.new_page()
+        fails, errs = {}, []
+        page.on('requestfailed', lambda r: fails.__setitem__(host(r.url) + ' ' + (r.failure or ''), fails.get(host(r.url) + ' ' + (r.failure or ''), 0) + 1))
+        page.on('console', lambda m: errs.append(m.text[:200]) if m.type == 'error' else None)
+        page.on('response', lambda r: errs.append(f'HTTP {r.status} {r.url[:120]}') if r.status >= 400 else None)
         try:
             C.goto(page, 'https://x.com/notifications', wait_time=False)
             try:  # 8 Dec 2026: 6 s gave a blank white page through the phone link (DERP relay ~300 ms)
@@ -716,6 +727,10 @@ def run_xlogin(a):
             who = sw.first.inner_text().replace('\n', ' ') if sw.count() else ''
             print('PUBLIC: xlogin ' + ('OK, signed in as ' + re.sub(r'.*(@\w+).*', r'\1', who) if '@' in who else 'UNSURE, no account button found'))
             C.shot(page, 'xlogin')
+            print('DIAG url', page.url, '| title', page.title(), '| html', len(page.content()), '| ua', page.evaluate('navigator.userAgent'), '| webdriver', page.evaluate('navigator.webdriver'))
+            print('DIAG failed', json.dumps(fails)[:1500])
+            print('DIAG errors', json.dumps(errs[:25])[:3000])
+            print('DIAG body', page.inner_text('body')[:500].replace('\n', ' '))
             keep()
         finally:
             br.close()
