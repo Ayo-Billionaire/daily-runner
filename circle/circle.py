@@ -385,7 +385,8 @@ def run_act(a):
                                 continue
                             lines.append(f"{comment(page, act['href'], act['text'])} on {act['href']}: '{act['text']}'")
                         elif kind == 'follow':
-                            lines.append(follow(page, h))
+                            # 8 Dec 2026 (Ayo: "dont follow. Just likes and comments"): follow actions are ignored.
+                            continue
                     except Stop:
                         raise
                     except Exception as e:
@@ -462,10 +463,11 @@ def run_check(a):
                             goto(page, 'https://www.threads.com' + href)
                             res(not my_reply_exists(page, 'Zebra lighthouse marmalade test sentence never posted'), 'made-up text NOT found')
                             fake_done = True
-                    goto(page, f'https://www.threads.com/@{h}')
-                    want = 'Following' if re.search(r'\bfollowed\b|already following', line) else 'Follow'
-                    got = follow_state(page)
-                    res(got == want, f'follow {h} want {want} got {got}')
+                    # 8 Dec 2026: no follows any more, so the follow button is only checked when a follow was logged.
+                    if re.search(r'\bfollowed\b|already following', line):
+                        goto(page, f'https://www.threads.com/@{h}')
+                        got = follow_state(page)
+                        res(got == 'Following', f'follow {h} want Following got {got}')
                     downs = 0
                 except LinkDown as e:
                     downs += 1
