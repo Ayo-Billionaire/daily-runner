@@ -4,12 +4,13 @@ add it to what we have"). READ ONLY on Threads: opens profiles and search pages,
 Sources, in order: (1) the Coach Leads Google Sheet and the old Airtable lead tables (leads with an Instagram handle; the
 Threads handle is the same name), (2) Threads search, recent tab, 3 terms a run, rotating.
 
-A coach is added only if ALL hold, read live on the rendered profile (the circle-refill skill rules):
-  1. bio says a business / leadership / executive / sales / career coach, and none of the excluded types
-  2. owns a small business: the profile links out to their own site or booking page (the proof goes in Notes)
-  3. "Based in United States" on About this profile (so never India, Pakistan or Bangladesh)
+A person is added only if ALL hold, read live on the rendered profile (8 Dec 2026, Ayo: "not coaches alone"):
+  1. bio says a business / leadership / executive / sales / career coach, OR an owner of a service business (agency,
+     clinic, salon, real estate, accounting, law, consulting, trades), and none of the excluded types (OWNER_WRONG, WRONG)
+  2. owns a small business: the profile links out to their own site or booking page, never a news or big media site
+  3. "Based in" the US, UK, Ireland or an EU/EFTA country on About this profile (never India, Pakistan or Bangladesh)
   4. their OWN post in the last 30 days with real text
-  5. not already in the Coaches table, not a Replied No lead, not Wendy
+  5. not already in the Coaches table, not a Replied No lead, not Wendy; at most TYPE_CAP of one kind a run
 Added rows go in as Stage Warming with Next touch tomorrow, so the 12:50 read, 13:13 writer and act runs pick them up.
 At most --limit a run (the clock sends 10 since 8 Dec 2026) and at most WEEK_CAP in 7 days. Every handle looked at is remembered (state/circle_intake.enc).
 """
