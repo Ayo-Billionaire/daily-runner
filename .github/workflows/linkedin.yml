@@ -3,7 +3,7 @@ on:
   # LinkedIn coach sequence (Ayo 8 Dec 2026, phone route). Checklist: TASKS-linkedin.md
   workflow_dispatch:
     inputs:
-      job: { description: 'phonetest (more jobs come as they are built)', default: 'phonetest' }
+      job: { description: 'phonetest or check (read only)', default: 'phonetest' }
 permissions:
   contents: read
 concurrency:
@@ -19,9 +19,19 @@ jobs:
     timeout-minutes: 15
     env:
       PRIVATE_CONFIG: ${{ secrets.PRIVATE_CONFIG }}
+      STATE_KEY: ${{ secrets.STATE_KEY }}
+      RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
     steps:
       - uses: actions/checkout@v4
-      - run: case "${{ inputs.job }}" in phonetest) ;; *) echo "bad job"; exit 1;; esac
+      - uses: actions/setup-python@v5
+        if: ${{ inputs.job != 'phonetest' }}
+        with: { python-version: '3.12', cache: 'pip' }
+      - uses: actions/cache@v4
+        if: ${{ inputs.job != 'phonetest' }}
+        with: { path: ~/.cache/ms-playwright, key: pw-1.60.0-chromium }
+      - if: ${{ inputs.job != 'phonetest' }}
+        run: (pip install -q -r requirements.txt && python -m playwright install --with-deps chromium) > /tmp/setup.log 2>&1 || { tail -5 /tmp/setup.log; exit 1; }
+      - run: case "${{ inputs.job }}" in phonetest|check) ;; *) echo "bad job"; exit 1;; esac
       - uses: actions/cache@v4
         with: { path: ts-pkg, key: tailscale-1.104.7-amd64 }
       - name: Connect through the phone (exit node)
@@ -53,3 +63,24 @@ jobs:
             exit 1
           fi
           echo "PUBLIC: phone reachable, traffic leaves from the right country (try $TRY)"
+          echo "DM_PROXY=socks5://localhost:1055" >> "$GITHUB_ENV"
+      - name: LinkedIn read only check
+        if: ${{ inputs.job == 'check' }}
+        run: |
+          set +e
+          python linkedin/check.py > run.log 2>&1
+          RC=$?
+          grep '^PUBLIC:' run.log || true
+          exit $RC
+      - name: Encrypt log and screenshots
+        if: ${{ always() && inputs.job != 'phonetest' }}
+        working-directory: dmsender
+        run: python pack.py > /dev/null 2>&1 || echo "pack failed"
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() && inputs.job != 'phonetest' }}
+        with: { name: private, path: private.enc, if-no-files-found: ignore, retention-days: 7 }
+      - name: Email on failure
+        if: failure()
+        working-directory: dmsender
+        run: |
+          python3 -c "from common import email, run_link; email('LinkedIn sender stopped: check your phone (Tailscale) or LinkedIn', 'The LinkedIn run (${{ inputs.job }}) failed. Nothing was sent. If your phone is offline, open Tailscale and switch it on. Run: ' + run_link())" > /dev/null 2>&1 || true
