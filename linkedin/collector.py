@@ -66,6 +66,42 @@ def profile_of(page, slug):
     return norm(txt)[:2500]
 
 
+TOOLS = ['mailchimp', 'convertkit', 'kit.com', 'calendly', 'acuityscheduling', 'hubspot', 'typeform', 'kajabi', 'squarespace', 'wix', 'wordpress',
+         'shopify', 'zoom.us', 'tidycal', 'thinkific', 'teachable', 'podia', 'flodesk', 'activecampaign', 'mailerlite', 'jotform', 'google.com/forms', 'stripe', 'paypal']
+
+
+def site_of(page, slug):
+    """Their website (from the contact info box), its text, the tools in its source, and the mail host. Read only.
+    The site and DNS are fetched straight from the runner, not through the phone: they are not LinkedIn."""
+    import urllib.request
+    page.goto(f'https://www.linkedin.com/in/{slug}/overlay/contact-info/', wait_until='domcontentloaded', timeout=90000)
+    time.sleep(random.uniform(4, 7))
+    guard(page, 'contact')
+    links = page.evaluate("""() => [...document.querySelectorAll('a[href^="http"]')].map(a => a.href)
+        .filter(h => !/linkedin\.com|lnkd\.in|licdn|microsoft\.com|bing\.com/.test(h))""")
+    links = list(dict.fromkeys(links))[:3]
+    if not links:
+        return {}
+    url = links[0]
+    out = {'url': url, 'other_links': links[1:]}
+    try:
+        req = urllib.request.Request(url, headers={'user-agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/124 Safari/537.36'})
+        html = urllib.request.urlopen(req, timeout=25).read(2_000_000).decode('utf-8', 'ignore')
+        low = html.lower()
+        out['tools'] = [x for x in TOOLS if x in low]
+        txt = re.sub(r'<(script|style)[^>]*>.*?</\1>', ' ', html, flags=re.S | re.I)
+        out['text'] = norm(re.sub(r'<[^>]+>', ' ', txt))[:4000]
+    except Exception as e:
+        out['error'] = str(e)[:120]
+    try:
+        dom = re.sub(r'^www\.', '', re.match(r'https?://([^/]+)', url).group(1))
+        mx = json.loads(urllib.request.urlopen(f'https://dns.google/resolve?name={dom}&type=MX', timeout=15).read())
+        out['mx'] = [a.get('data', '') for a in mx.get('Answer', [])][:3]
+    except Exception:
+        pass
+    return out
+
+
 def thread_of(page, thread):
     page.goto(f'https://www.linkedin.com/messaging/thread/{thread}/', wait_until='domcontentloaded', timeout=90000)
     time.sleep(random.uniform(6, 10))
@@ -106,6 +142,7 @@ def main():
                 rec['thread'] = thread_of(page, p['thread']) if p.get('thread') else []
                 rec['profile'] = profile_of(page, slug)
                 rec['posts'] = posts_of(page, slug)
+                rec['site'] = site_of(page, slug)
             except SystemExit:
                 raise
             except Exception as e:
