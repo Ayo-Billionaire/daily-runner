@@ -54,6 +54,68 @@ def last_item(page):
     return ('them' if other else 'me'), norm(li.inner_text())
 
 
+def first_message(page, slug, item, person, dry):
+    """Message 1 to a new connection: no thread yet. Open the Message box from the profile's OWN top card
+    (never a button searched across the whole page), prove the box is for this person, type, send, read back."""
+    page.mouse.wheel(0, -5000)
+    time.sleep(random.uniform(2, 4))
+    first = person['name'].split()[0].lower()
+    card = page.locator('main section').filter(has=page.locator('h1')).first
+    btn = card.locator('button, a').filter(has_text=re.compile(r'^\s*Message\s*$')).first
+    if not btn.count():
+        shot(page, 'nomsgbtn-' + slug[:12])
+        return 'nobutton'
+    btn.click()
+    time.sleep(random.uniform(4, 7))
+    box = page.locator('.msg-overlay-conversation-bubble').filter(has=page.locator('div.msg-form__contenteditable')).last
+    if not box.count():
+        shot(page, 'nobox-' + slug[:12])
+        return 'nobox'
+    head = norm(box.locator('header, .msg-overlay-bubble-header').first.inner_text()).lower()
+    if first not in head:
+        shot(page, 'wrongbox-' + slug[:12])
+        print('box header does not name the person')
+        return 'wrongbox'
+    others = box.locator('.msg-s-event-listitem--other').count()
+    if others:
+        return 'replied'
+    if dry:
+        shot(page, 'dry-' + slug[:12])
+        try:
+            box.locator('button[data-control-name="overlay.close_conversation_window"], button:has(svg[data-test-icon="close-small"])').last.click()
+        except Exception:
+            page.keyboard.press('Escape')
+        return 'dry'
+    box.locator('div.msg-form__contenteditable').first.click()
+    time.sleep(random.uniform(1, 3))
+    human_type(page, item['text'])
+    time.sleep(random.uniform(2, 5))
+    out = load(OUT, {})
+    out[slug]['attempted'] = dt.datetime.now(LAGOS).isoformat()
+    save(OUT, out)
+    commit('linkedin attempt ' + slug)
+    box.locator('button.msg-form__send-button').first.click()
+    time.sleep(random.uniform(6, 9))
+    items = box.locator('li.msg-s-message-list__event')
+    txt = norm(items.nth(items.count() - 1).inner_text()) if items.count() else ''
+    shot(page, 'sent-' + slug[:12])
+    ok = norm(item['text'])[:40] in txt
+    # find the new thread id so later messages and the collector use the thread page
+    try:
+        page.goto('https://www.linkedin.com/messaging/', wait_until='domcontentloaded', timeout=90000)
+        time.sleep(random.uniform(5, 8))
+        for li in page.locator('li.msg-conversation-listitem').all()[:5]:
+            if first in norm(li.inner_text()).lower():
+                href = li.locator('a[href*="/messaging/thread/"]').first.get_attribute('href') or ''
+                m = re.search(r'/messaging/thread/([^/?]+)', href)
+                if m:
+                    item['thread'] = m.group(1)
+                break
+    except Exception as e:
+        print('thread id lookup failed', str(e)[:100])
+    return 'sent' if ok else 'unknown'
+
+
 def send_one(page, slug, item, person, dry):
     page.goto(f'https://www.linkedin.com/in/{slug}/', wait_until='domcontentloaded', timeout=90000)
     time.sleep(random.uniform(6, 12))
@@ -61,6 +123,8 @@ def send_one(page, slug, item, person, dry):
     for _ in range(random.randint(2, 4)):
         page.mouse.wheel(0, random.randint(300, 800))
         time.sleep(random.uniform(2, 5))
+    if not person.get('thread'):
+        return first_message(page, slug, item, person, dry)
     page.goto(f"https://www.linkedin.com/messaging/thread/{person['thread']}/", wait_until='domcontentloaded', timeout=90000)
     time.sleep(random.uniform(6, 10))
     guard(page, 'thread')
@@ -177,7 +241,7 @@ def main():
             continue
         if not p or p['status'] != 'active' or item.get('attempted'):
             continue
-        if item['stage'] != p['stage'] + 1 or not p.get('due') or p['due'] > today or not p.get('thread'):
+        if item['stage'] != p['stage'] + 1 or not p.get('due') or p['due'] > today:
             continue
         todo.append(slug)
     print(f'PUBLIC: {len(todo)} approved message(s) due now')
@@ -209,7 +273,7 @@ def main():
                 report(slug, out[slug]['stage'], res)
             if res == 'sent':
                 p['reply_pending'] = False
-                tracker.record_sent(data, slug, today)
+                tracker.record_sent(data, slug, today, thread=out[slug].get('thread'))
                 out = load(OUT, {})
                 out.pop(slug, None)
                 save(OUT, out)
@@ -223,6 +287,8 @@ def main():
                 save(OUT, out)
                 commit('linkedin reply ' + slug)
                 email(f"LinkedIn reply from {p['name']}", f"{p['name']} replied on LinkedIn, so the approved follow up was NOT sent. An answer to their reply will be drafted on your LinkedIn page; nothing goes out until you approve it. Run: {run_link()}")
+            elif res in ('nobutton', 'nobox', 'wrongbox') and not a.dry_run:
+                email('LinkedIn message 1 NOT sent: check by hand', f"The sender could not open a safe message box for {p['name']} ({res}), so nothing was typed. It tries again on the next run. Run: {run_link()}")
             elif res == 'unknown':
                 email('LinkedIn send NOT confirmed: check by hand', f"A message to {p['name']} was typed and Send was clicked, but the read back did not find it. It will NOT be retried. Open the thread and check. Run: {run_link()}")
                 break

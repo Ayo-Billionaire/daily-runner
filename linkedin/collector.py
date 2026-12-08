@@ -69,7 +69,7 @@ def main():
     data = tracker.rows()
     today = dt.datetime.now(LAGOS).date()
     soon = (today + dt.timedelta(days=2)).isoformat()
-    todo = [s for s, p in data['people'].items() if p['status'] in ('active', 'paused') and p.get('thread')
+    todo = [s for s, p in data['people'].items() if p['status'] in ('active', 'paused')
             and (p.get('reply_pending') or (p.get('due') and p['due'] <= soon) or p['status'] == 'paused')]
     print(f'PUBLIC: collecting for {len(todo)} coach(es)')
     if not todo:
@@ -93,7 +93,7 @@ def main():
                 time.sleep(random.uniform(40, 120))
             rec = {'name': p['name'], 'next_stage': p['stage'] + 1, 'due': p.get('due'), 'note': p.get('note', ''), 'profile_url': f'https://www.linkedin.com/in/{slug}/'}
             try:
-                rec['thread'] = thread_of(page, p['thread'])
+                rec['thread'] = thread_of(page, p['thread']) if p.get('thread') else []
                 rec['profile'] = profile_of(page, slug)
                 rec['posts'] = posts_of(page, slug)
             except SystemExit:
