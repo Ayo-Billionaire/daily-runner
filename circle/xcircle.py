@@ -705,7 +705,11 @@ def run_xlogin(a):
         page = ctx.new_page()
         try:
             C.goto(page, 'https://x.com/notifications', wait_time=False)
-            page.wait_for_timeout(6000)
+            try:  # 8 Dec 2026: 6 s gave a blank white page through the phone link (DERP relay ~300 ms)
+                page.wait_for_selector('[data-testid="SideNav_AccountSwitcher_Button"], input[name="text"], [data-testid="loginButton"]', timeout=45000)
+            except Exception:
+                pass
+            page.wait_for_timeout(4000)
             check_x(page)
             check_label(page)
             sw = page.locator('[data-testid="SideNav_AccountSwitcher_Button"]')
