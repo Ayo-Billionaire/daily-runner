@@ -21,12 +21,14 @@ import common
 WEEK_CAP = 70            # 8 Dec 2026 (Ayo): 10 new people a day
 BIO_CAP = 220            # bio fetches per run, paced 1 to 3 s (2 Dec: 479 in one burst on the first dry run)
 MAX_LOOK = 60            # full profile opens per run (bio checks are cheaper and come first)
-TERMS = ['executive coach', 'leadership coach', 'career coach', 'business coach', 'small business coach', 'sales coach',
-         'executive coaching', 'leadership development coach', 'career transition coach', 'founder coach', 'ICF coach', 'CEO coach',
-         # 8 Dec 2026 (Ayo: "not coaches alone"): owners of service businesses
-         'agency owner', 'marketing agency founder', 'consultant small business', 'med spa owner', 'clinic owner', 'dental practice owner',
-         'salon owner', 'realtor', 'real estate broker', 'bookkeeper small business', 'CPA firm owner', 'cleaning business owner',
-         'HVAC business owner', 'plumbing business owner', 'law firm owner', 'chiropractor practice owner']
+# 8 Dec 2026 (Ayo: "not coaches alone"): owner and coach terms alternate, so every run's 6 terms search both kinds
+# (the first dry run, 47954312004, searched coach terms only and found no owners).
+TERMS = ['agency owner', 'executive coach', 'med spa owner', 'leadership coach', 'realtor', 'career coach',
+         'marketing agency founder', 'business coach', 'clinic owner', 'small business coach', 'CPA firm owner', 'sales coach',
+         'salon owner', 'executive coaching', 'dental practice owner', 'leadership development coach', 'real estate broker',
+         'career transition coach', 'consultant small business', 'founder coach', 'cleaning business owner', 'ICF coach',
+         'law firm owner', 'CEO coach', 'bookkeeper small business', 'HVAC business owner', 'plumbing business owner',
+         'chiropractor practice owner']
 BIZ = (r"(executive|leadership|leaders|career|business|sales|small[- ]business|entrepreneurs?|founders?|ceos?|startup|management|"
        r"managers|teams?|organi[sz]ations|orgs|workplace|corporate|professionals|job search|transition|succession)")
 # 2 Dec: a coach word within 60 characters of a business word, either order ("Team Coach ... help mission-driven orgs").
@@ -35,7 +37,9 @@ WRONG = re.compile(r"\b(life coach|mindset|spiritual|soul|health|wellness|fitnes
                    r"parent|kids|moms?\b|mama|therap|trauma|manifest|astrolog|tarot|reiki|yoga|crypto|forex|trading|"
                    r"agency|saas|software|real estate|mlm|"
                    # 3 Dec: an AI voice agent seller passed as a sales coach
-                   r"ai (voice|agent|receptionist|sales)|voice agent|receptionist|chatbot|automation|demo:)", re.I)
+                   r"ai (voice|agent|receptionist|sales)|voice agent|receptionist|chatbot|automation|demo:|"
+                   # 8 Dec: "Johnny AI answers every call" (an AI phone answering seller) passed the dry run as a sales coach
+                   r"answers? every call)|\bai\b[^|\n]{0,25}\b(answers?|calls?|phones?|books?)\b", re.I)
 # 8 Dec 2026 (Ayo: "not coaches alone", picked "service business owners"): an owner word near a service word, or a service
 # title on its own (Realtor, CPA). Competitors (automation, AI agents, SaaS) and the never list stay out.
 SERVICE = (r"(agency|agencies|consult(ing|ancy|ant)?|clinic|med ?spa|aesthetics|dental|dentist|orthodont|chiropract\w*|physio\w*|"
@@ -48,7 +52,8 @@ OWNER = re.compile(r"\b(owner|co-?owner|founder|co-?founder|ceo|principal|managi
                    r"electrician|contractor))\b", re.I)
 OWNER_WRONG = re.compile(r"\b(crypto|forex|trading|mlm|network marketing|astrolog|tarot|reiki|manifest|onlyfans|"
                          r"ai (voice|agent|receptionist|sales|automation)|voice agent|chatbot|automation|saas|software|no ?code|"
-                         r"make\.com|n8n|zapier|student|aspiring|intern)\b", re.I)
+                         r"make\.com|n8n|zapier|student|aspiring|intern|answers? every call)\b"
+                         r"|\bai\b[^|\n]{0,25}\b(answers?|calls?|phones?|books?)\b", re.I)
 # 8 Dec 2026: US first, then UK and Europe (never India, Pakistan or Bangladesh, which are not on this list).
 PLACES = {'United States', 'United Kingdom', 'Ireland', 'Germany', 'France', 'Netherlands', 'Belgium', 'Luxembourg', 'Spain',
           'Portugal', 'Italy', 'Switzerland', 'Austria', 'Denmark', 'Sweden', 'Norway', 'Finland', 'Iceland', 'Poland', 'Czechia',
