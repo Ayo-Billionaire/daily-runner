@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       runner: { description: 'machine label', default: '' }
-      job: { description: 'read, act, check, intake, xfind, xread, xact or xcheck', default: 'read' }
+      job: { description: 'read, act, check, intake, xintake, xfind, xread, xact or xcheck', default: 'read' }
       limit: { description: 'How many coaches this run', default: '12' }
       dry_run: { description: 'true = list only, touch nothing', default: 'false' }
       day: { description: 'check only: the day to check, YYYY-MM-DD (empty = today)', default: '' }
@@ -40,11 +40,11 @@ jobs:
         with: { path: ~/.cache/ms-playwright, key: pw-1.60.0-chromium }
       - run: (pip install -q -r requirements.txt && python -m playwright install --with-deps chromium) > /tmp/setup.log 2>&1 || { tail -5 /tmp/setup.log; exit 1; }
       - name: Cache Tailscale
-        if: ${{ inputs.dry_run != 'true' && inputs.job != 'xfind' && inputs.job != 'xread' }}
+        if: ${{ inputs.dry_run != 'true' && inputs.job != 'xfind' && inputs.job != 'xread' && inputs.job != 'xintake' }}
         uses: actions/cache@v4
         with: { path: ts-pkg, key: tailscale-1.104.7-amd64 }
       - name: Connect through the exit node
-        if: ${{ inputs.dry_run != 'true' && inputs.job != 'xfind' && inputs.job != 'xread' }}
+        if: ${{ inputs.dry_run != 'true' && inputs.job != 'xfind' && inputs.job != 'xread' && inputs.job != 'xintake' }}
         env:
           TS_AUTHKEY: ${{ secrets.TS_AUTHKEY }}
         run: |
@@ -85,7 +85,7 @@ jobs:
       - name: Circle
         working-directory: circle
         run: |
-          case "${{ inputs.job }}" in read|act|check|intake) SCRIPT=circle.py ;; xfind|xread|xact|xcheck) SCRIPT=xcircle.py ;; *) echo "bad job"; exit 1;; esac
+          case "${{ inputs.job }}" in read|act|check|intake) SCRIPT=circle.py ;; xintake|xfind|xread|xact|xcheck) SCRIPT=xcircle.py ;; *) echo "bad job"; exit 1;; esac
           ARGS="${{ inputs.job }} --limit ${{ inputs.limit }}"
           [ "${{ inputs.dry_run }}" = "true" ] && ARGS="$ARGS --dry-run"
           DAY="${{ inputs.day }}"
