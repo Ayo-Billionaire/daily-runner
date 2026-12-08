@@ -3,9 +3,10 @@ on:
   # LinkedIn coach sequence (Ayo 8 Dec 2026, phone route). Checklist: TASKS-linkedin.md
   schedule:
     - cron: '10 14 * * 1-5'   # 15:10 Lagos weekdays; send.py waits up to 40 more minutes at random
+    - cron: '20 7 * * 1-5'    # 08:20 Lagos weekdays: collector reads posts + threads for the writer (09:30 Lagos)
   workflow_dispatch:
     inputs:
-      job: { description: 'phonetest, check (read only) or send', default: 'phonetest' }
+      job: { description: 'phonetest, check (read only), collect (read only) or send', default: 'phonetest' }
       dry_run: { description: 'send only: true = everything except typing and sending', default: 'true' }
       as_of: { description: 'dry run only: pretend today is YYYY-MM-DD', default: '' }
 permissions:
@@ -20,9 +21,9 @@ jobs:
   linkedin:
     # PUBLIC REPO: print only PUBLIC: lines. Never echo names, links or config.
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 45
     env:
-      JOB: ${{ inputs.job || 'send' }}
+      JOB: ${{ inputs.job || (github.event.schedule == '20 7 * * 1-5' && 'collect') || 'send' }}
       PRIVATE_CONFIG: ${{ secrets.PRIVATE_CONFIG }}
       STATE_KEY: ${{ secrets.STATE_KEY }}
       RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
@@ -38,11 +39,12 @@ jobs:
         with: { path: ~/.cache/ms-playwright, key: pw-1.60.0-chromium }
       - if: ${{ env.JOB != 'phonetest' }}
         run: (pip install -q -r requirements.txt && python -m playwright install --with-deps chromium) > /tmp/setup.log 2>&1 || { tail -5 /tmp/setup.log; exit 1; }
-      - run: case "$JOB" in phonetest|check|send) ;; *) echo "bad job"; exit 1;; esac
+      - run: case "$JOB" in phonetest|check|collect|send) ;; *) echo "bad job"; exit 1;; esac
       - run: git config user.name "runner" && git config user.email "runner@users.noreply.github.com"
       - uses: actions/cache@v4
         with: { path: ts-pkg, key: tailscale-1.104.7-amd64 }
       - name: Connect through the phone (exit node)
+        id: phone
         env:
           TS_AUTHKEY: ${{ secrets.TS_AUTHKEY }}
         run: |
@@ -80,6 +82,14 @@ jobs:
           RC=$?
           grep '^PUBLIC:' run.log || true
           exit $RC
+      - name: LinkedIn collector (read only)
+        if: ${{ env.JOB == 'collect' }}
+        run: |
+          set +e
+          python linkedin/collector.py > run.log 2>&1
+          RC=$?
+          grep '^PUBLIC:' run.log || true
+          exit $RC
       - name: LinkedIn send (approved texts only)
         if: ${{ env.JOB == 'send' }}
         run: |
@@ -100,8 +110,20 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: ${{ always() && env.JOB != 'phonetest' }}
         with: { name: private, path: private.enc, if-no-files-found: ignore, retention-days: 7 }
+      - name: Email when the phone is offline (once a day)
+        if: ${{ failure() && steps.phone.outcome == 'failure' }}
+        working-directory: dmsender
+        run: |
+          python3 -c "
+          import datetime, os
+          from common import email, run_link, load, save, commit
+          s = load('linkedin_alerts', {}); d = datetime.date.today().isoformat()
+          if s.get('phone') != d:
+              email('Your phone is offline: turn Tailscale on', 'The LinkedIn run ($JOB) could not go through your phone, so nothing was read or sent. Open Tailscale on your phone and switch it on (keep Always-on VPN on, battery Unrestricted). This email comes once a day at most. Run: ' + run_link())
+              s['phone'] = d; save('linkedin_alerts', s); commit('state update')
+          " > /dev/null 2>&1 || true
       - name: Email on failure
-        if: failure()
+        if: ${{ failure() && steps.phone.outcome != 'failure' }}
         working-directory: dmsender
         run: |
           python3 -c "from common import email, run_link; email('LinkedIn sender stopped: check your phone (Tailscale) or LinkedIn', 'The LinkedIn run ($JOB) failed. Nothing was sent. If your phone is offline, open Tailscale and switch it on. Run: ' + run_link())" > /dev/null 2>&1 || true

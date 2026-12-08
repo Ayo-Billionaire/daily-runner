@@ -66,7 +66,7 @@ def send_one(page, slug, item, person, dry):
     guard(page, 'thread')
     who, txt = last_item(page)
     print('last message in thread from:', who)
-    if who == 'them':
+    if who == 'them' and not item.get('reply'):
         return 'replied'
     if who is None:
         shot(page, 'nothread')
@@ -121,8 +121,13 @@ def pull_approved(data, out, dry):
         if not p or p['status'] != 'active' or stage != p['stage'] + 1 or not (it.get('text') or '').strip():
             skip.append(slug)
             continue
-        if slug not in out or out[slug].get('stage') != stage:
-            out[slug] = {'stage': stage, 'text': it['text'].strip(), 'approved': 'outbox page ' + str(it.get('approvedAt', ''))}
+        cur = out.get(slug) or {}
+        if cur.get('attempted') and cur.get('stage') == stage:
+            ack.append(slug)
+            continue
+        new = {'stage': stage, 'text': it['text'].strip(), 'approved': 'outbox page ' + str(it.get('approvedAt', '')), 'reply': bool(it.get('reply'))}
+        if {k: cur.get(k) for k in new if k != 'approved'} != {k: new[k] for k in new if k != 'approved'}:
+            out[slug] = new
             added += 1
         ack.append(slug)
     print(f'PUBLIC: outbox page gave {len(ack)} approved, {len(skip)} not matching the tracker')
@@ -159,8 +164,17 @@ def main():
     if a.as_of and a.dry_run:
         today = a.as_of
     todo = []
-    for slug, item in out.items():
+    for slug, item in list(out.items()):
         p = data['people'].get(slug)
+        if p and p.get('reply_pending') and not item.get('reply') and not item.get('attempted'):
+            # they replied after this follow up was approved: never send it, the page gets an answer draft instead
+            print(slug, '-> replied before send, follow up dropped')
+            if not a.dry_run:
+                report(slug, item['stage'], 'replied')
+                out.pop(slug)
+                save(OUT, out)
+                commit('linkedin follow up dropped after reply')
+            continue
         if not p or p['status'] != 'active' or item.get('attempted'):
             continue
         if item['stage'] != p['stage'] + 1 or not p.get('due') or p['due'] > today or not p.get('thread'):
@@ -194,17 +208,21 @@ def main():
             if not a.dry_run:
                 report(slug, out[slug]['stage'], res)
             if res == 'sent':
+                p['reply_pending'] = False
                 tracker.record_sent(data, slug, today)
                 out = load(OUT, {})
                 out.pop(slug, None)
                 save(OUT, out)
                 save(tracker.NAME, data)
                 commit('linkedin sent ' + slug)
-            elif res == 'replied':
-                p['replied'], p['status'] = True, 'paused'
+            elif res == 'replied' and not a.dry_run:
+                p.update(replied=True, reply_pending=True, status='active', due=today)
                 save(tracker.NAME, data)
+                out = load(OUT, {})
+                out.pop(slug, None)
+                save(OUT, out)
                 commit('linkedin reply ' + slug)
-                email(f"LinkedIn reply from {p['name']}", f"{p['name']} replied on LinkedIn, so message {out[slug]['stage']} was NOT sent. Their sequence is paused until you answer. Run: {run_link()}")
+                email(f"LinkedIn reply from {p['name']}", f"{p['name']} replied on LinkedIn, so the approved follow up was NOT sent. An answer to their reply will be drafted on your LinkedIn page; nothing goes out until you approve it. Run: {run_link()}")
             elif res == 'unknown':
                 email('LinkedIn send NOT confirmed: check by hand', f"A message to {p['name']} was typed and Send was clicked, but the read back did not find it. It will NOT be retried. Open the thread and check. Run: {run_link()}")
                 break
