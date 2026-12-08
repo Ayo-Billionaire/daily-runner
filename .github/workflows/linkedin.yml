@@ -1,11 +1,15 @@
 name: linkedin
 on:
   # LinkedIn coach sequence (Ayo 8 Dec 2026, phone route). Checklist: TASKS-linkedin.md
+  schedule:
+    - cron: '10 14 * * 1-5'   # 15:10 Lagos weekdays; send.py waits up to 40 more minutes at random
   workflow_dispatch:
     inputs:
-      job: { description: 'phonetest or check (read only)', default: 'phonetest' }
+      job: { description: 'phonetest, check (read only) or send', default: 'phonetest' }
+      dry_run: { description: 'send only: true = everything except typing and sending', default: 'true' }
+      as_of: { description: 'dry run only: pretend today is YYYY-MM-DD', default: '' }
 permissions:
-  contents: read
+  contents: write
 concurrency:
   group: runner
   cancel-in-progress: false
@@ -18,20 +22,22 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
+      JOB: ${{ inputs.job || 'send' }}
       PRIVATE_CONFIG: ${{ secrets.PRIVATE_CONFIG }}
       STATE_KEY: ${{ secrets.STATE_KEY }}
       RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
-        if: ${{ inputs.job != 'phonetest' }}
+        if: ${{ env.JOB != 'phonetest' }}
         with: { python-version: '3.12', cache: 'pip' }
       - uses: actions/cache@v4
-        if: ${{ inputs.job != 'phonetest' }}
+        if: ${{ env.JOB != 'phonetest' }}
         with: { path: ~/.cache/ms-playwright, key: pw-1.60.0-chromium }
-      - if: ${{ inputs.job != 'phonetest' }}
+      - if: ${{ env.JOB != 'phonetest' }}
         run: (pip install -q -r requirements.txt && python -m playwright install --with-deps chromium) > /tmp/setup.log 2>&1 || { tail -5 /tmp/setup.log; exit 1; }
-      - run: case "${{ inputs.job }}" in phonetest|check) ;; *) echo "bad job"; exit 1;; esac
+      - run: case "$JOB" in phonetest|check|send) ;; *) echo "bad job"; exit 1;; esac
+      - run: git config user.name "runner" && git config user.email "runner@users.noreply.github.com"
       - uses: actions/cache@v4
         with: { path: ts-pkg, key: tailscale-1.104.7-amd64 }
       - name: Connect through the phone (exit node)
@@ -65,22 +71,35 @@ jobs:
           echo "PUBLIC: phone reachable, traffic leaves from the right country (try $TRY)"
           echo "DM_PROXY=socks5://localhost:1055" >> "$GITHUB_ENV"
       - name: LinkedIn read only check
-        if: ${{ inputs.job == 'check' }}
+        if: ${{ env.JOB == 'check' }}
         run: |
           set +e
           python linkedin/check.py > run.log 2>&1
           RC=$?
           grep '^PUBLIC:' run.log || true
           exit $RC
+      - name: LinkedIn send (approved texts only)
+        if: ${{ env.JOB == 'send' }}
+        run: |
+          ARGS=""
+          if [ "${{ github.event_name }}" = "schedule" ]; then ARGS="--start-delay 40"
+          elif [ "${{ inputs.dry_run }}" != "false" ]; then ARGS="--dry-run --force"; D="${{ inputs.as_of }}"
+            case "$D" in "") ;; [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) ARGS="$ARGS --as-of $D";; *) echo "bad date"; exit 1;; esac
+          fi
+          set +e
+          python linkedin/send.py $ARGS > run.log 2>&1
+          RC=$?
+          grep '^PUBLIC:' run.log || true
+          exit $RC
       - name: Encrypt log and screenshots
-        if: ${{ always() && inputs.job != 'phonetest' }}
+        if: ${{ always() && env.JOB != 'phonetest' }}
         working-directory: dmsender
         run: python pack.py > /dev/null 2>&1 || echo "pack failed"
       - uses: actions/upload-artifact@v4
-        if: ${{ always() && inputs.job != 'phonetest' }}
+        if: ${{ always() && env.JOB != 'phonetest' }}
         with: { name: private, path: private.enc, if-no-files-found: ignore, retention-days: 7 }
       - name: Email on failure
         if: failure()
         working-directory: dmsender
         run: |
-          python3 -c "from common import email, run_link; email('LinkedIn sender stopped: check your phone (Tailscale) or LinkedIn', 'The LinkedIn run (${{ inputs.job }}) failed. Nothing was sent. If your phone is offline, open Tailscale and switch it on. Run: ' + run_link())" > /dev/null 2>&1 || true
+          python3 -c "from common import email, run_link; email('LinkedIn sender stopped: check your phone (Tailscale) or LinkedIn', 'The LinkedIn run ($JOB) failed. Nothing was sent. If your phone is offline, open Tailscale and switch it on. Run: ' + run_link())" > /dev/null 2>&1 || true

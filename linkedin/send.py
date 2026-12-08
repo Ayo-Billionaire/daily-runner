@@ -1,0 +1,164 @@
+"""LinkedIn sender (8 Dec 2026). Sends ONLY texts Ayo approved, which sit in the encrypted outbox
+(state/linkedin_outbox.enc: {slug: {stage, text, approved}}). Rules:
+  1. US weekday hours only: Mon to Fri, 15:00 to 23:00 Lagos (unless --force).
+  2. Per person: open their profile, scroll, pause, then the thread. If THEY wrote last, nothing is
+     sent: the sequence pauses and Ayo gets an email.
+  3. Types like a person (Shift+Enter for new lines), clicks Send, reads the message back.
+  4. Marks the attempt and pushes it BEFORE clicking Send, so a crash can never send twice.
+  5. Waits 4 to 11 minutes between people. Any login or check page stops the whole day.
+--dry-run does everything except typing and sending."""
+import argparse, datetime as dt, json, os, random, re, sys, time
+from playwright.sync_api import sync_playwright
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+sys.path.insert(0, os.path.join(ROOT, 'dmsender'))
+sys.path.insert(0, HERE)
+from send import ua_for  # noqa: E402
+from common import state_key, load, save, commit, email, run_link  # noqa: E402
+from login_once import CONTEXT, ENC  # noqa: E402
+from check import guard, shot  # noqa: E402
+import tracker  # noqa: E402
+
+LAGOS = dt.timezone(dt.timedelta(hours=1))
+OUT = 'linkedin_outbox'
+
+
+def in_window():
+    t = dt.datetime.now(LAGOS)
+    return t.weekday() < 5 and 15 <= t.hour < 23
+
+
+def norm(s):
+    return re.sub(r'\s+', ' ', s or '').strip()
+
+
+def human_type(page, text):
+    lines = text.split('\n')
+    for i, line in enumerate(lines):
+        for ch in line:
+            page.keyboard.type(ch)
+            time.sleep(random.uniform(0.03, 0.14) + (random.uniform(0.2, 0.6) if ch in '.,?' else 0))
+        if i < len(lines) - 1:
+            page.keyboard.press('Shift+Enter')
+            time.sleep(random.uniform(0.2, 0.5))
+
+
+def last_item(page):
+    items = page.locator('li.msg-s-message-list__event')
+    n = items.count()
+    if not n:
+        return None, ''
+    li = items.nth(n - 1)
+    other = li.locator('.msg-s-event-listitem--other').count() > 0
+    return ('them' if other else 'me'), norm(li.inner_text())
+
+
+def send_one(page, slug, item, person, dry):
+    page.goto(f'https://www.linkedin.com/in/{slug}/', wait_until='domcontentloaded', timeout=90000)
+    time.sleep(random.uniform(6, 12))
+    guard(page, 'profile')
+    for _ in range(random.randint(2, 4)):
+        page.mouse.wheel(0, random.randint(300, 800))
+        time.sleep(random.uniform(2, 5))
+    page.goto(f"https://www.linkedin.com/messaging/thread/{person['thread']}/", wait_until='domcontentloaded', timeout=90000)
+    time.sleep(random.uniform(6, 10))
+    guard(page, 'thread')
+    who, txt = last_item(page)
+    print('last message in thread from:', who)
+    if who == 'them':
+        return 'replied'
+    if who is None:
+        shot(page, 'nothread')
+        return 'nothread'
+    if dry:
+        shot(page, 'dry-' + slug[:12])
+        return 'dry'
+    box = page.locator('div.msg-form__contenteditable').first
+    box.click()
+    time.sleep(random.uniform(1, 3))
+    human_type(page, item['text'])
+    time.sleep(random.uniform(2, 5))
+    # mark the attempt BEFORE clicking Send: a crash after this point never sends again
+    out = load(OUT, {})
+    out[slug]['attempted'] = dt.datetime.now(LAGOS).isoformat()
+    save(OUT, out)
+    commit('linkedin attempt ' + slug)
+    page.locator('button.msg-form__send-button').first.click()
+    time.sleep(random.uniform(6, 9))
+    who, txt = last_item(page)
+    shot(page, 'sent-' + slug[:12])
+    want = norm(item['text'])[:60]
+    return 'sent' if who == 'me' and want[:40] in txt else 'unknown'
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--dry-run', action='store_true')
+    ap.add_argument('--force', action='store_true', help='ignore the hours window (tests only)')
+    ap.add_argument('--as-of', default='', help='dry runs only: pretend today is this date')
+    ap.add_argument('--start-delay', type=int, default=0, help='max minutes of random wait first')
+    a = ap.parse_args()
+    if not a.force and not in_window():
+        print('PUBLIC: outside US weekday hours, nothing to do')
+        return 0
+    data = tracker.rows()
+    out = load(OUT, {})
+    today = dt.datetime.now(LAGOS).date().isoformat()
+    if a.as_of and a.dry_run:
+        today = a.as_of
+    todo = []
+    for slug, item in out.items():
+        p = data['people'].get(slug)
+        if not p or p['status'] != 'active' or item.get('attempted'):
+            continue
+        if item['stage'] != p['stage'] + 1 or not p.get('due') or p['due'] > today or not p.get('thread'):
+            continue
+        todo.append(slug)
+    print(f'PUBLIC: {len(todo)} approved message(s) due now')
+    if not todo:
+        return 0
+    if a.start_delay:
+        time.sleep(random.uniform(0, a.start_delay * 60))
+    saved = json.loads(state_key().decrypt(open(ENC, 'rb').read()))
+    launch = {'headless': True, 'args': ['--disable-blink-features=AutomationControlled']}
+    if os.environ.get('DM_PROXY'):
+        launch['proxy'] = {'server': os.environ['DM_PROXY']}
+    counts = {}
+    with sync_playwright() as pw:
+        br = pw.chromium.launch(**launch)
+        ctx = br.new_context(user_agent=ua_for(br), storage_state=saved, **CONTEXT)
+        page = ctx.new_page()
+        page.goto('https://www.linkedin.com/feed/', wait_until='domcontentloaded', timeout=90000)
+        time.sleep(random.uniform(5, 9))
+        guard(page, 'feed')
+        random.shuffle(todo)
+        for i, slug in enumerate(todo):
+            if i:
+                time.sleep(random.uniform(4 * 60, 11 * 60))
+            p = data['people'][slug]
+            res = send_one(page, slug, out[slug], p, a.dry_run)
+            counts[res] = counts.get(res, 0) + 1
+            print(slug, '->', res)
+            if res == 'sent':
+                tracker.record_sent(data, slug, today)
+                out = load(OUT, {})
+                out.pop(slug, None)
+                save(OUT, out)
+                save(tracker.NAME, data)
+                commit('linkedin sent ' + slug)
+            elif res == 'replied':
+                p['replied'], p['status'] = True, 'paused'
+                save(tracker.NAME, data)
+                commit('linkedin reply ' + slug)
+                email(f"LinkedIn reply from {p['name']}", f"{p['name']} replied on LinkedIn, so message {out[slug]['stage']} was NOT sent. Their sequence is paused until you answer. Run: {run_link()}")
+            elif res == 'unknown':
+                email('LinkedIn send NOT confirmed: check by hand', f"A message to {p['name']} was typed and Send was clicked, but the read back did not find it. It will NOT be retried. Open the thread and check. Run: {run_link()}")
+                break
+        br.close()
+    print('PUBLIC: results ' + ', '.join(f'{k} {v}' for k, v in sorted(counts.items())))
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())
