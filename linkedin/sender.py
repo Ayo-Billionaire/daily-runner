@@ -92,6 +92,56 @@ def send_one(page, slug, item, person, dry):
     return 'sent' if who == 'me' and want[:40] in txt else 'unknown'
 
 
+# ---------- Outbox page link (8 Dec 2026) ----------
+# Ayo approves LinkedIn messages on the Outbox page (Cloudflare Worker, no timer). Each run pulls the approved ones
+# into state/linkedin_outbox.enc, commits, then tells the page they are queued. Results are reported back.
+def _page(method, path, body=None):
+    url, key = os.environ.get('LI_PAGE_URL', ''), os.environ.get('LI_SECRET', '')
+    if not url or not key:
+        return None
+    import urllib.request
+    req = urllib.request.Request(url.rstrip('/') + path, method=method, data=json.dumps(body).encode() if body is not None else None,
+                                 headers={'x-li-key': key, 'content-type': 'application/json', 'user-agent': 'runner'})
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            return json.loads(r.read())
+    except Exception as e:
+        print('page call failed:', path, str(e)[:120])
+        return None
+
+
+def pull_approved(data, out, dry):
+    got = _page('GET', '/m/li/approved')
+    if not got:
+        return out, 0
+    added, ack, skip = 0, [], []
+    for it in got.get('items', []):
+        slug, stage = it.get('slug'), it.get('stage')
+        p = data['people'].get(slug)
+        if not p or p['status'] != 'active' or stage != p['stage'] + 1 or not (it.get('text') or '').strip():
+            skip.append(slug)
+            continue
+        if slug not in out or out[slug].get('stage') != stage:
+            out[slug] = {'stage': stage, 'text': it['text'].strip(), 'approved': 'outbox page ' + str(it.get('approvedAt', ''))}
+            added += 1
+        ack.append(slug)
+    print(f'PUBLIC: outbox page gave {len(ack)} approved, {len(skip)} not matching the tracker')
+    if dry:
+        return out, added
+    if added:
+        save(OUT, out)
+        commit('linkedin pulled from outbox page')
+    if ack:
+        _page('POST', '/m/li/ack', {'slugs': ack})
+    for slug in skip:
+        _page('POST', '/m/li/result', {'slug': slug, 'result': 'skipped: the tracker says this message is not next'})
+    return out, added
+
+
+def report(slug, stage, result):
+    _page('POST', '/m/li/result', {'slug': slug, 'stage': stage, 'result': result})
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--dry-run', action='store_true')
@@ -104,6 +154,7 @@ def main():
         return 0
     data = tracker.rows()
     out = load(OUT, {})
+    out, _ = pull_approved(data, out, a.dry_run)
     today = dt.datetime.now(LAGOS).date().isoformat()
     if a.as_of and a.dry_run:
         today = a.as_of
@@ -140,6 +191,8 @@ def main():
             res = send_one(page, slug, out[slug], p, a.dry_run)
             counts[res] = counts.get(res, 0) + 1
             print(slug, '->', res)
+            if not a.dry_run:
+                report(slug, out[slug]['stage'], res)
             if res == 'sent':
                 tracker.record_sent(data, slug, today)
                 out = load(OUT, {})

@@ -26,6 +26,8 @@ jobs:
       PRIVATE_CONFIG: ${{ secrets.PRIVATE_CONFIG }}
       STATE_KEY: ${{ secrets.STATE_KEY }}
       RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+      LI_SECRET: ${{ secrets.LI_SECRET }}
+      LI_PAGE_URL: ${{ secrets.LI_PAGE_URL }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
