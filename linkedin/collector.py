@@ -70,16 +70,24 @@ TOOLS = ['mailchimp', 'convertkit', 'kit.com', 'calendly', 'acuityscheduling', '
          'shopify', 'zoom.us', 'tidycal', 'thinkific', 'teachable', 'podia', 'flodesk', 'activecampaign', 'mailerlite', 'jotform', 'google.com/forms', 'stripe', 'paypal']
 
 
-def site_of(page, slug):
+def site_of(page, slug, extra=''):
     """Their website (from the contact info box), its text, the tools in its source, and the mail host. Read only.
     The site and DNS are fetched straight from the runner, not through the phone: they are not LinkedIn."""
     import urllib.request
     page.goto(f'https://www.linkedin.com/in/{slug}/overlay/contact-info/', wait_until='domcontentloaded', timeout=90000)
     time.sleep(random.uniform(4, 7))
     guard(page, 'contact')
-    links = page.evaluate("""() => [...document.querySelectorAll('a[href^="http"]')].map(a => a.href)
-        .filter(h => !/linkedin\.com|lnkd\.in|licdn|microsoft\.com|bing\.com/.test(h))""")
+    import urllib.parse
+    raw = page.evaluate("""() => [...document.querySelectorAll('a[href^="http"]')].map(a => a.href)""")
+    links = []
+    for h in raw + [u for u in re.findall(r'https?://[^\s)\]"<>]+', extra or '')]:
+        if '/redir/' in h or 'safety/go' in h:  # LinkedIn wraps outside links: take the real address
+            q = urllib.parse.parse_qs(urllib.parse.urlparse(h).query)
+            h = (q.get('url') or q.get('target') or [''])[0]
+        if h and not re.search(r'linkedin\.com|lnkd\.in|licdn|microsoft\.com|bing\.com|calendly\.com|youtube\.com|youtu\.be|instagram\.com|facebook\.com|twitter\.com|x\.com/|tiktok\.com', h):
+            links.append(h.rstrip('.,'))
     links = list(dict.fromkeys(links))[:3]
+    print('site links found', len(links), 'raw anchors', len(raw))
     if not links:
         return {}
     url = links[0]
@@ -142,7 +150,7 @@ def main():
                 rec['thread'] = thread_of(page, p['thread']) if p.get('thread') else []
                 rec['profile'] = profile_of(page, slug)
                 rec['posts'] = posts_of(page, slug)
-                rec['site'] = site_of(page, slug)
+                rec['site'] = site_of(page, slug, rec.get('profile', ''))
             except SystemExit:
                 raise
             except Exception as e:
