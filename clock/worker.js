@@ -75,8 +75,9 @@ function due(d) {
   // after the 18:40 act; emails Ayo the result every day, problems first.
   if (hm === '19:30') out.push(['circle.yml', { job: 'check', limit: '12', dry_run: 'false' }]);
   // 2 Dec 2026 (Ayo: "check the one that suits the criteria and add it"): read-only intake from the lead sheet + Threads search,
-  // max 2 a day and 10 a week; 10:30 is clear of the 04:23 finder and the 11:30 tick.
-  if (hm === '10:30') out.push(['circle.yml', { job: 'intake', limit: '2', dry_run: 'false' }]);
+  // 10:30 is clear of the 04:23 finder and the 11:30 tick. 8 Dec 2026 (Ayo): coaches AND service business owners, US/UK/Europe,
+  // 10 a day (week cap 70 in intake.py), likes and comments only.
+  if (hm === '10:30') out.push(['circle.yml', { job: 'intake', limit: '10', dry_run: 'false' }]);
   // 2 Dec 2026 one-off cloud tests of the finder fix (4e1fb11) and the first real intake, in the only clear window of a weekday:
   // after the 21:36 send, and intake after the 22:45 summary so it never cancels a waiting summary in the shared queue.
   if (d.toISOString().slice(0, 10) === '2026-12-02') {

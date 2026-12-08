@@ -11,18 +11,22 @@ A coach is added only if ALL hold, read live on the rendered profile (the circle
   4. their OWN post in the last 30 days with real text
   5. not already in the Coaches table, not a Replied No lead, not Wendy
 Added rows go in as Stage Warming with Next touch tomorrow, so the 12:50 read, 13:13 writer and act runs pick them up.
-At most --limit a run (default 2) and at most WEEK_CAP in 7 days. Every handle looked at is remembered (state/circle_intake.enc).
+At most --limit a run (the clock sends 10 since 8 Dec 2026) and at most WEEK_CAP in 7 days. Every handle looked at is remembered (state/circle_intake.enc).
 """
 import json, os, random, re, sys, time, datetime as dt, urllib.parse, urllib.request
 
 import circle as C
 import common
 
-WEEK_CAP = 10
-BIO_CAP = 120            # bio fetches per run, paced 1 to 3 s (2 Dec: 479 in one burst on the first dry run)
-MAX_LOOK = 30            # full profile opens per run (bio checks are cheaper and come first)
+WEEK_CAP = 70            # 8 Dec 2026 (Ayo): 10 new people a day
+BIO_CAP = 220            # bio fetches per run, paced 1 to 3 s (2 Dec: 479 in one burst on the first dry run)
+MAX_LOOK = 60            # full profile opens per run (bio checks are cheaper and come first)
 TERMS = ['executive coach', 'leadership coach', 'career coach', 'business coach', 'small business coach', 'sales coach',
-         'executive coaching', 'leadership development coach', 'career transition coach', 'founder coach', 'ICF coach', 'CEO coach']
+         'executive coaching', 'leadership development coach', 'career transition coach', 'founder coach', 'ICF coach', 'CEO coach',
+         # 8 Dec 2026 (Ayo: "not coaches alone"): owners of service businesses
+         'agency owner', 'marketing agency founder', 'consultant small business', 'med spa owner', 'clinic owner', 'dental practice owner',
+         'salon owner', 'realtor', 'real estate broker', 'bookkeeper small business', 'CPA firm owner', 'cleaning business owner',
+         'HVAC business owner', 'plumbing business owner', 'law firm owner', 'chiropractor practice owner']
 BIZ = (r"(executive|leadership|leaders|career|business|sales|small[- ]business|entrepreneurs?|founders?|ceos?|startup|management|"
        r"managers|teams?|organi[sz]ations|orgs|workplace|corporate|professionals|job search|transition|succession)")
 # 2 Dec: a coach word within 60 characters of a business word, either order ("Team Coach ... help mission-driven orgs").
@@ -32,6 +36,35 @@ WRONG = re.compile(r"\b(life coach|mindset|spiritual|soul|health|wellness|fitnes
                    r"agency|saas|software|real estate|mlm|"
                    # 3 Dec: an AI voice agent seller passed as a sales coach
                    r"ai (voice|agent|receptionist|sales)|voice agent|receptionist|chatbot|automation|demo:)", re.I)
+# 8 Dec 2026 (Ayo: "not coaches alone", picked "service business owners"): an owner word near a service word, or a service
+# title on its own (Realtor, CPA). Competitors (automation, AI agents, SaaS) and the never list stay out.
+SERVICE = (r"(agency|agencies|consult(ing|ancy|ant)?|clinic|med ?spa|aesthetics|dental|dentist|orthodont|chiropract\w*|physio\w*|"
+           r"salon|barber\w*|spa|real estate|realtor|brokerage|broker|mortgage|accountant|accounting|bookkeep\w*|cpa|tax|cleaning|"
+           r"plumb\w*|electric(al|ian)|hvac|roofing|landscap\w*|contractor|remodel\w*|law firm|attorney|lawyer|insurance|"
+           r"photograph\w*|studio|practice|firm|marketing|recruit\w*|staffing|catering|event planning|interior design)")
+OWNER = re.compile(r"\b(owner|co-?owner|founder|co-?founder|ceo|principal|managing partner|proprietor|i run|we run|my (business|firm|"
+                   r"agency|clinic|practice|salon|studio))\b[^|\n]{0,60}?\b" + SERVICE + r"\b|\b" + SERVICE + r"\b[^|\n]{0,60}?\b(owner|"
+                   r"co-?owner|founder|co-?founder|ceo|principal|proprietor)\b|\b(realtor|cpa|attorney at law|licensed (plumber|"
+                   r"electrician|contractor))\b", re.I)
+OWNER_WRONG = re.compile(r"\b(crypto|forex|trading|mlm|network marketing|astrolog|tarot|reiki|manifest|onlyfans|"
+                         r"ai (voice|agent|receptionist|sales|automation)|voice agent|chatbot|automation|saas|software|no ?code|"
+                         r"make\.com|n8n|zapier|student|aspiring|intern)\b", re.I)
+# 8 Dec 2026: US first, then UK and Europe (never India, Pakistan or Bangladesh, which are not on this list).
+PLACES = {'United States', 'United Kingdom', 'Ireland', 'Germany', 'France', 'Netherlands', 'Belgium', 'Luxembourg', 'Spain',
+          'Portugal', 'Italy', 'Switzerland', 'Austria', 'Denmark', 'Sweden', 'Norway', 'Finland', 'Iceland', 'Poland', 'Czechia',
+          'Czech Republic', 'Slovakia', 'Hungary', 'Slovenia', 'Croatia', 'Greece', 'Malta', 'Cyprus', 'Estonia', 'Latvia',
+          'Lithuania', 'Romania', 'Bulgaria'}
+
+
+def fits(text):
+    """Coach path (unchanged rules) or service owner path. Returns 'coach', 'owner' or ''."""
+    if RIGHT.search(text) and not WRONG.search(text):
+        return 'coach'
+    if OWNER.search(text) and not OWNER_WRONG.search(text):
+        return 'owner'
+    return ''
+
+
 SKIP_HOSTS = re.compile(r"threads\.(com|net)|instagram\.com|facebook\.com|fb\.me|meta\.com|tiktok\.com|youtube\.com|youtu\.be|"
                         r"x\.com|twitter\.com|linkedin\.com|spotify\.com|apple\.com")
 
@@ -123,6 +156,18 @@ def lead_handles():
     return out, bad
 
 
+def owner_type(bio):
+    b = bio.lower()
+    for words, typ in ((('agency', 'agencies', 'marketing'), 'Agency'), (('med spa', 'medspa', 'aesthetics', 'clinic', 'dental',
+                       'dentist', 'orthodont', 'chiropract', 'physio'), 'Clinic'), (('salon', 'barber', 'spa'), 'Salon'),
+                      (('real estate', 'realtor', 'broker', 'mortgage'), 'Real estate'), (('accountant', 'accounting', 'bookkeep',
+                       'cpa', 'tax'), 'Accounting'), (('law firm', 'attorney', 'lawyer'), 'Law'), (('consult',), 'Consulting'),
+                      (('cleaning', 'plumb', 'electric', 'hvac', 'roofing', 'landscap', 'contractor', 'remodel'), 'Trades')):
+        if any(w in b for w in words):
+            return typ
+    return 'Service business'
+
+
 def coach_type(bio):
     b = bio.lower()
     # 3 Dec: 'Career Transition Coach, former tech HR Executive' came out Executive. The word in front of 'coach' wins first.
@@ -193,7 +238,8 @@ def run_intake(a):
                 if bio.get('err') or not text or 'Threads' not in (bio.get('n') or '') + text:
                     seen[h] = f'{today} no profile'
                     continue
-                if not RIGHT.search(text) or WRONG.search(text):
+                kind = fits(text)
+                if not kind:
                     seen[h] = f'{today} type'
                     continue
                 looked += 1
@@ -210,7 +256,7 @@ def run_intake(a):
                     continue
                 based = page.evaluate(JS_BASED)
                 C.check_page(page)
-                if based.strip() != 'United States':
+                if based.strip() not in PLACES:
                     seen[h] = f'{today} based in {based[:40]}'
                     continue
                 name = re.split(r'\s*[•·]\s*|\s*\(@', bio.get('n', ''))[0].strip() or h
@@ -223,8 +269,8 @@ def run_intake(a):
                 notes = (f"Bio: {bio_only[:400]}\nSite: {links[0]}\n{fol} followers.\nNewest own posts: "
                          + ' | '.join(f"{x['at']}: {x['text'][:160]}" for x in posts[:3])
                          + "\nNever comment on politics, religion debates, dating or health posts.")
-                row = {'Coach': name[:80], 'Stage': 'Warming', 'Coach type': coach_type(bio_only),
-                       'Threads': f'https://www.threads.com/@{h}', 'Website': links[0], 'Location': 'United States',
+                row = {'Coach': name[:80], 'Stage': 'Warming', 'Coach type': coach_type(bio_only) if kind == 'coach' else owner_type(bio_only),
+                       'Threads': f'https://www.threads.com/@{h}', 'Website': links[0], 'Location': based.strip(),
                        'What they sell': bio_only[:500], 'Notes': notes, 'Touches': 0, 'Signals back': 0,
                        'Started': today.isoformat(), 'Next touch': (today + dt.timedelta(days=1)).isoformat(),
                        'Source': f'intake {today} from {src}'[:200]}
@@ -253,7 +299,8 @@ def run_intake(a):
     print(f'PUBLIC: intake added {0 if a.dry_run else len(added)}' + (' (dry run)' if a.dry_run else ''))
     if added and not a.dry_run and not a.no_email:
         from common import email, run_link
-        email(f'Threads circle: {len(added)} new coach(es) added',
-              'Read only check passed (business type coach, own site, based in United States, own post in 30 days). '
+        email(f'Threads circle: {len(added)} new people added',
+              'Read only check passed (business type coach or service business owner, own site, based in the US, UK or Europe, '
+              'own post in 30 days). Likes and comments only. '
               'First touch tomorrow.\n\n' + '\n'.join(f"{r['Coach']} ({r['Coach type']}): {r['Threads']} | {r['Website']}" for r in added)
               + '\n\nRun: ' + run_link())
