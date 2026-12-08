@@ -731,6 +731,24 @@ def run_xlogin(a):
             print('DIAG failed', json.dumps(fails)[:1500])
             print('DIAG errors', json.dumps(errs[:25])[:3000])
             print('DIAG body', page.inner_text('body')[:500].replace('\n', ' '))
+            try:
+                print('DIAG ip', page.request.get('https://api.ipify.org?format=json', timeout=30000).text()[:80])
+            except Exception as e:
+                print('DIAG ip failed', str(e)[:150])
+            print('DIAG proxy env', bool(os.environ.get('DM_PROXY')))
+            for label, opts in (('shell-loggedout', {'headless': True}), ('newheadless-loggedout', {'headless': True, 'channel': 'chromium'})):
+                try:
+                    o = dict(opts, args=['--disable-blink-features=AutomationControlled'])
+                    if os.environ.get('DM_PROXY'):
+                        o['proxy'] = {'server': os.environ['DM_PROXY']}
+                    b2 = p.chromium.launch(**o)
+                    pg = b2.new_page()
+                    rs = pg.goto('https://x.com/explore', timeout=60000)
+                    pg.wait_for_timeout(4000)
+                    print('DIAG', label, rs.status if rs else None, len(pg.content()), pg.evaluate('navigator.userAgent')[:120])
+                    b2.close()
+                except Exception as e:
+                    print('DIAG', label, 'failed', str(e)[:200])
             keep()
         finally:
             br.close()
