@@ -8,7 +8,7 @@ Finish line: due LinkedIn messages (sponsor method, up to 8 per coach) are draft
 4. [ ] Collector on the runner: newest posts + site text for coaches with a message due.
 5. [ ] Writer: Claude cloud routine, skill section 13 rules (unique shape, gap from what they teach, Hormozi + Cardone + build check).
 6. [ ] Outbox page: LinkedIn drafts, approve/edit/deny, NO auto send.
-7. [ ] Sender: Playwright + saved LinkedIn login (login_once), exit node required, scattered start, minutes between people, profile open + scroll + human typing, read back, stop day on warning/CAPTCHA/login wall + email.
+7. [~] (8 Dec: linkedin/sender.py + linkedin.yml schedule Mon to Fri 14:10 UTC + up to 40 min random; login saved state/linkedin_browser.enc; read only check run 47952708966 OK; dry run 47953972651 OK, both threads opened, last message mine, screenshots looked at; LIVE typing/Send/read back first runs 9 Dec) Sender: Playwright + saved LinkedIn login (login_once), exit node required, scattered start, minutes between people, profile open + scroll + human typing, read back, stop day on warning/CAPTCHA/login wall + email.
 8. [ ] Reply watcher: inbox read each run, pause sequence, email Ayo, reply draft on page.
-9. [ ] Dry run (send off), then ONE live message Ayo approves, read back.
+9. [~] Dry run DONE 8 Dec. Live: the 2 approved message 2s (outbox) go out by the 9 Dec schedule; read back both threads after.
 10. [ ] First unattended day checked.
