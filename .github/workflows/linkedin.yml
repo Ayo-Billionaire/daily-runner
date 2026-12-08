@@ -1,0 +1,55 @@
+name: linkedin
+on:
+  # LinkedIn coach sequence (Ayo 8 Dec 2026, phone route). Checklist: TASKS-linkedin.md
+  workflow_dispatch:
+    inputs:
+      job: { description: 'phonetest (more jobs come as they are built)', default: 'phonetest' }
+permissions:
+  contents: read
+concurrency:
+  group: runner
+  cancel-in-progress: false
+defaults:
+  run:
+    shell: bash
+jobs:
+  linkedin:
+    # PUBLIC REPO: print only PUBLIC: lines. Never echo names, links or config.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      PRIVATE_CONFIG: ${{ secrets.PRIVATE_CONFIG }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: case "${{ inputs.job }}" in phonetest) ;; *) echo "bad job"; exit 1;; esac
+      - uses: actions/cache@v4
+        with: { path: ts-pkg, key: tailscale-1.104.7-amd64 }
+      - name: Connect through the phone (exit node)
+        env:
+          TS_AUTHKEY: ${{ secrets.TS_AUTHKEY }}
+        run: |
+          set -e
+          EXIT=$(python3 -c "import json,os;print(json.loads(os.environ['PRIVATE_CONFIG'])['exit_node'])")
+          WANT=$(python3 -c "import json,os;print(json.loads(os.environ['PRIVATE_CONFIG'])['exit_country'])")
+          echo "::add-mask::$EXIT"
+          V=tailscale_1.104.7_amd64.tgz
+          mkdir -p ts-pkg
+          [ -s "ts-pkg/$V" ] || curl -fsSL --retry 6 --retry-delay 20 --retry-all-errors -o "ts-pkg/$V" "https://pkgs.tailscale.com/stable/$V"
+          tar xzf "ts-pkg/$V"
+          D="$PWD/${V%.tgz}"
+          "$D/tailscaled" --tun=userspace-networking --socks5-server=localhost:1055 --state=mem: --socket=/tmp/ts.sock > /tmp/tailscaled.log 2>&1 &
+          sleep 4
+          OK=""
+          for TRY in 1 2 3; do
+            "$D/tailscale" --socket=/tmp/ts.sock up --authkey="$TS_AUTHKEY" --hostname=runner-gh --exit-node="$EXIT" --reset > /tmp/tsup.log 2>&1 || true
+            sleep 6
+            GOT=$(curl -fsS --max-time 40 --socks5-hostname localhost:1055 https://api.country.is 2>/dev/null | python3 -c "import sys,json;print(json.load(sys.stdin).get('country',''))" 2>/dev/null || true)
+            case "$GOT" in "$WANT"*) OK=1; break;; esac
+            [ "$TRY" -lt 3 ] && sleep 20
+          done
+          if [ -z "$OK" ]; then
+            ST=$("$D/tailscale" --socket=/tmp/ts.sock status 2>&1 | grep -c "offline" || true)
+            echo "PUBLIC: phone NOT reachable (try $TRY, offline peers listed: $ST)"
+            exit 1
+          fi
+          echo "PUBLIC: phone reachable, traffic leaves from the right country (try $TRY)"
