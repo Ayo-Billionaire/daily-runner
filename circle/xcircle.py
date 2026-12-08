@@ -454,7 +454,7 @@ def run_xact(a):
     lk_run = run_share(lk_cap - lk_done, now().hour)
     rp_run = run_share(rp_cap - rp_done, now().hour)
     recs = [r for r in every if r['fields'].get('X plan today') and r['fields'].get('Stage') in C.LIVE_STAGES]
-    keep_recs = []
+    keep_recs, stale = [], []
     for r in recs:
         f = r['fields']
         try:
@@ -465,8 +465,9 @@ def run_xact(a):
             keep_recs.append(r)
             continue
         print('STALE X plan dropped', x_handle(f), made or 'unknown')
-        if not a.dry_run:
-            C.patch([(r['id'], {'X plan today': '', 'X touch log': ((f.get('X touch log') or '') + '\n' + f'{day} stale plan from {made or "an earlier day"} dropped (cloud)').strip()})])
+        stale.append((r['id'], {'X plan today': '', 'X touch log': ((f.get('X touch log') or '') + '\n' + f'{day} stale plan from {made or "an earlier day"} dropped (cloud)').strip()}))
+    if stale and not a.dry_run:
+        C.patch(stale)
     random.shuffle(keep_recs)
     print(f'PUBLIC: xact {len(keep_recs)} plans, this run up to {lk_run} likes and {rp_run} replies (day caps {lk_cap}/{rp_cap}, done {lk_done}/{rp_done})')
     if a.dry_run or not keep_recs or (lk_run <= 0 and rp_run <= 0):
@@ -476,7 +477,7 @@ def run_xact(a):
     if not st.get('start'):
         st['start'] = day.isoformat()
         save('x_circle', st)
-    acted = 0
+    acted, pending = 0, []
     with sync_playwright() as p:
         br, ctx, keep = x_browser(p)
         page = ctx.new_page()
@@ -529,13 +530,15 @@ def run_xact(a):
                     fields.update({'X plan today': '', 'X last touch': day.isoformat(),
                                    'X next touch': (day + dt.timedelta(days=int(plan.get('next_days', 3)))).isoformat(),
                                    'X touches': int(f.get('X touches') or 0) + (1 if did else 0)})
-                C.patch([(r['id'], fields)])
+                pending.append((r['id'], fields))
                 acted += 1
                 print('XACT', h, lines, 'left for later' if left else '')
                 time.sleep(random.randint(60, 180))
         finally:
             keep()
             br.close()
+            if pending:
+                C.patch(pending)  # one call per 10 rows, written even when the run stops early
             commit('x circle act')
     print(f'PUBLIC: xact acted on {acted}')
 
@@ -672,7 +675,8 @@ def run_xintake(a):
                 why('no own tweet in 14 days'); continue
             kinds[typ] = kinds.get(typ, 0) + 1
             have_site.add(hs); have_name.add(name)
-            added.append({'Coach': (u.get('name') or un)[:80], 'Stage': 'Warming', 'Coach type': typ,
+            clean = re.split(r'\s+[|\-–—]\s+', (u.get('name') or un).strip())[0].strip() or un  # 'Jon Dwoskin - Business Coach' -> 'Jon Dwoskin'
+            added.append({'Coach': clean[:80], 'Stage': 'Warming', 'Coach type': typ,
                           'X': f'https://x.com/{un}', 'Website': site.split('?')[0], 'Location': (u.get('location') or '')[:80],
                           'What they sell': bio[:500], 'Source': f'X search: {term}', 'Started': today(),
                           'Notes': f'{today()} found on X (search "{term}"): bio says {kind}; own site {hs} (small business proof); '
