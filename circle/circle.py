@@ -350,9 +350,41 @@ def follow(page, h):
     raise RuntimeError('follow did not register')
 
 
+MAX_POST_AGE_DAYS = 14  # 8 Dec 2026: likes on July and October posts looked like a bot digging through a profile
+
+
+def post_too_old(act, today):
+    """True when the action has no post date or the post is older than MAX_POST_AGE_DAYS."""
+    try:
+        at = dt.date.fromisoformat(str(act.get('at', ''))[:10])
+    except ValueError:
+        return True
+    return (today - at).days > MAX_POST_AGE_DAYS
+
+
+def drop_stale_plans(recs, dry):
+    """8 Dec 2026 (Ayo: "ensure that there are no mistakes"): a plan made on an earlier day (phone offline, run failed)
+    is never carried out later. It is cleared so the next writer run plans that person again under the current rules."""
+    today, keep_recs = now().date(), []
+    for r in recs:
+        f = r['fields']
+        try:
+            made = json.loads(f['Plan today']).get('made', '')
+        except Exception:
+            made = ''
+        if made == today.isoformat():
+            keep_recs.append(r)
+            continue
+        print('STALE plan dropped', handle_of(f), 'made', made or 'unknown')
+        if not dry:
+            patch([(r['id'], {'Plan today': '', 'Touch log': (f.get('Touch log', '') + '\n' + f"{today} stale plan from {made or 'an earlier day'} dropped, not carried out (cloud)").strip()})])
+    return keep_recs
+
+
 def run_act(a):
     from playwright.sync_api import sync_playwright
     recs = [r for r in rows() if r['fields'].get('Plan today') and r['fields'].get('Stage') in LIVE_STAGES and due(r['fields'])]
+    recs = drop_stale_plans(recs, a.dry_run)
     random.shuffle(recs)
     recs = recs[:a.limit]
     print(f'PUBLIC: act {len(recs)} coaches')
@@ -376,6 +408,9 @@ def run_act(a):
                 # 1 Dec: each action stands alone, so a failed comment no longer skips the follow after it.
                 for act in plan.get('actions', []):
                     kind = act.get('type')
+                    if kind in ('like', 'comment') and post_too_old(act, now().date()):
+                        lines.append(f"{kind} SKIPPED, post older than {MAX_POST_AGE_DAYS} days or undated: {act.get('href')}")
+                        continue
                     try:
                         if kind == 'like':
                             lines.append(f"{like(page, act['href'])} {act['href']}")
@@ -393,13 +428,17 @@ def run_act(a):
                         lines.append(f'FAILED {kind}: {e}')
                     page.wait_for_timeout(random.randint(4000, 12000))
                 tday = now().date()
+                if lines and all(' SKIPPED,' in l for l in lines):
+                    patch([(r['id'], {'Plan today': '', 'Touch log': (f.get('Touch log', '') + '\n' + f"{tday} " + '; '.join(lines) + ' (cloud)').strip()})])
+                    print('ALL SKIPPED', h, lines)
+                    continue
                 if lines and all(l.startswith('FAILED') for l in lines):
                     # Nothing happened on Threads: keep the plan and the date so the next run retries it.
                     patch([(r['id'], {'Touch log': (f.get('Touch log', '') + '\n' + f"{tday} " + '; '.join(lines) + ' (cloud, will retry)').strip()})])
                     print('ACT FAILED, kept plan', h, lines)
                     continue
                 fields = {'Touch log': (f.get('Touch log', '') + '\n' + f"{tday} " + '; '.join(lines) + ' (cloud)').strip(),
-                          'Touches': int(f.get('Touches') or 0) + (0 if all(l.startswith('FAILED') for l in lines) else 1),
+                          'Touches': int(f.get('Touches') or 0) + (0 if all(l.startswith('FAILED') or ' SKIPPED,' in l or 'REFUSED' in l for l in lines) else 1),
                           'Last touch': tday.isoformat(),
                           'Next touch': (tday + dt.timedelta(days=int(plan.get('next_days', 3)))).isoformat(),
                           'Plan today': ''}
