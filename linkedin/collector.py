@@ -42,7 +42,17 @@ def posts_of(page, slug):
       }
       return res;
     }""")
-    return [dict(p, url=f"https://www.linkedin.com/feed/update/{p['urn']}/") for p in out if p['text']][:15]
+    got = [dict(p, url=f"https://www.linkedin.com/feed/update/{p['urn']}/") for p in out if p['text']][:15]
+    if got:
+        return got
+    # Fallback when LinkedIn changes its class names: the visible text of the activity page, plus the post links in the page.
+    html = page.content()
+    urns = list(dict.fromkeys(re.findall(r'urn:li:(?:activity|ugcPost|share):\d+', html)))[:20]
+    raw = page.evaluate("() => { const m = document.querySelector('main'); return m ? m.innerText : document.body.innerText; }")
+    print('posts fallback: urns', len(urns), 'text', len(raw), 'data-urn', html.count('data-urn'), 'feed-shared', html.count('feed-shared-update'))
+    shot(page, 'activity-' + slug[:12])
+    return [{'urn': 'page', 'url': f'https://www.linkedin.com/in/{slug}/recent-activity/all/', 'text': raw[:12000], 'by': 'activity page text', 'when': '', 'reshare': False,
+             'post_links': [f'https://www.linkedin.com/feed/update/{u}/' for u in urns]}]
 
 
 def profile_of(page, slug):
@@ -90,7 +100,7 @@ def main():
         for i, slug in enumerate(todo):
             p = data['people'][slug]
             if i:
-                time.sleep(random.uniform(40, 120))
+                time.sleep(random.uniform(20, 60))
             rec = {'name': p['name'], 'next_stage': p['stage'] + 1, 'due': p.get('due'), 'note': p.get('note', ''), 'profile_url': f'https://www.linkedin.com/in/{slug}/'}
             try:
                 rec['thread'] = thread_of(page, p['thread']) if p.get('thread') else []
