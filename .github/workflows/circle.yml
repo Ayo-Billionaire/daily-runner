@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       runner: { description: 'machine label', default: '' }
-      job: { description: 'read, act, check, intake, xintake, xfind, xread, xact or xcheck', default: 'read' }
+      job: { description: 'read, act, check, intake, xintake, xfind, xread, xact, xcheck or xlogin', default: 'read' }
       limit: { description: 'How many coaches this run', default: '12' }
       dry_run: { description: 'true = list only, touch nothing', default: 'false' }
       day: { description: 'check only: the day to check, YYYY-MM-DD (empty = today)', default: '' }
@@ -85,7 +85,7 @@ jobs:
       - name: Circle
         working-directory: circle
         run: |
-          case "${{ inputs.job }}" in read|act|check|intake) SCRIPT=circle.py ;; xintake|xfind|xread|xact|xcheck) SCRIPT=xcircle.py ;; *) echo "bad job"; exit 1;; esac
+          case "${{ inputs.job }}" in read|act|check|intake) SCRIPT=circle.py ;; xintake|xfind|xread|xact|xcheck|xlogin) SCRIPT=xcircle.py ;; *) echo "bad job"; exit 1;; esac
           ARGS="${{ inputs.job }} --limit ${{ inputs.limit }}"
           [ "${{ inputs.dry_run }}" = "true" ] && ARGS="$ARGS --dry-run"
           DAY="${{ inputs.day }}"

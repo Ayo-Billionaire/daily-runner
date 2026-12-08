@@ -697,15 +697,37 @@ def run_xintake(a):
     print(f'PUBLIC: xintake added {len(added)}')
 
 
+def run_xlogin(a):
+    """Read only (8 Dec 2026): proves the saved X login opens through the phone link, with no warning or label."""
+    from playwright.sync_api import sync_playwright
+    with sync_playwright() as p:
+        br, ctx, keep = x_browser(p)
+        page = ctx.new_page()
+        try:
+            C.goto(page, 'https://x.com/notifications', wait_time=False)
+            page.wait_for_timeout(6000)
+            check_x(page)
+            check_label(page)
+            sw = page.locator('[data-testid="SideNav_AccountSwitcher_Button"]')
+            who = sw.first.inner_text().replace('\n', ' ') if sw.count() else ''
+            print('PUBLIC: xlogin ' + ('OK, signed in as ' + re.sub(r'.*(@\w+).*', r'\1', who) if '@' in who else 'UNSURE, no account button found'))
+            C.shot(page, 'xlogin')
+            keep()
+        finally:
+            br.close()
+    if not a.dry_run:
+        commit('x login check')
+
+
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('job', choices=['xfind', 'xintake', 'xread', 'xact', 'xcheck'])
+    ap.add_argument('job', choices=['xfind', 'xintake', 'xread', 'xact', 'xcheck', 'xlogin'])
     ap.add_argument('--limit', type=int, default=60)
     ap.add_argument('--dry-run', action='store_true')
     ap.add_argument('--day', default='')
     a = ap.parse_args()
     try:
-        {'xfind': run_find, 'xintake': run_xintake, 'xread': run_xread, 'xact': run_xact, 'xcheck': run_xcheck}[a.job](a)
+        {'xfind': run_find, 'xintake': run_xintake, 'xread': run_xread, 'xact': run_xact, 'xcheck': run_xcheck, 'xlogin': run_xlogin}[a.job](a)
     except C.NoLogin:
         print('PUBLIC: no X login in the runner browser yet (run login_once.py and log into X)')
         sys.exit(5)
