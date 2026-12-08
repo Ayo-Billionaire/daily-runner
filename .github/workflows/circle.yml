@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       runner: { description: 'machine label', default: '' }
-      job: { description: 'read, act, check or intake', default: 'read' }
+      job: { description: 'read, act, check, intake, xfind, xread, xact or xcheck', default: 'read' }
       limit: { description: 'How many coaches this run', default: '12' }
       dry_run: { description: 'true = list only, touch nothing', default: 'false' }
       day: { description: 'check only: the day to check, YYYY-MM-DD (empty = today)', default: '' }
@@ -28,6 +28,7 @@ jobs:
       STATE_KEY: ${{ secrets.STATE_KEY }}
       PRIVATE_CONFIG: ${{ secrets.PRIVATE_CONFIG }}
       GOOGLE_SA_KEY: ${{ secrets.GOOGLE_SA_KEY }}   # 2 Dec 2026: intake reads the Coach Leads sheet
+      TWITTERAPI_IO_KEY: ${{ secrets.TWITTERAPI_IO_KEY }}  # 8 Dec 2026: X circle reads X through TwitterAPI.io
       LEAD_SHEET_ID: ${{ secrets.LEAD_SHEET_ID || '1yfEid4GSL6QuSMENqyLqhn1Vy1Pga6OA_xorsNla31Q' }}
     steps:
       - uses: actions/checkout@v4
@@ -39,11 +40,11 @@ jobs:
         with: { path: ~/.cache/ms-playwright, key: pw-1.60.0-chromium }
       - run: (pip install -q -r requirements.txt && python -m playwright install --with-deps chromium) > /tmp/setup.log 2>&1 || { tail -5 /tmp/setup.log; exit 1; }
       - name: Cache Tailscale
-        if: ${{ inputs.dry_run != 'true' }}
+        if: ${{ inputs.dry_run != 'true' && inputs.job != 'xfind' && inputs.job != 'xread' }}
         uses: actions/cache@v4
         with: { path: ts-pkg, key: tailscale-1.104.7-amd64 }
       - name: Connect through the exit node
-        if: ${{ inputs.dry_run != 'true' }}
+        if: ${{ inputs.dry_run != 'true' && inputs.job != 'xfind' && inputs.job != 'xread' }}
         env:
           TS_AUTHKEY: ${{ secrets.TS_AUTHKEY }}
         run: |
@@ -84,18 +85,20 @@ jobs:
       - name: Circle
         working-directory: circle
         run: |
-          case "${{ inputs.job }}" in read|act|check|intake) ;; *) echo "bad job"; exit 1;; esac
+          case "${{ inputs.job }}" in read|act|check|intake) SCRIPT=circle.py ;; xfind|xread|xact|xcheck) SCRIPT=xcircle.py ;; *) echo "bad job"; exit 1;; esac
           ARGS="${{ inputs.job }} --limit ${{ inputs.limit }}"
           [ "${{ inputs.dry_run }}" = "true" ] && ARGS="$ARGS --dry-run"
           DAY="${{ inputs.day }}"
           case "$DAY" in "") ;; [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) ARGS="$ARGS --day $DAY" ;; *) echo "bad day"; exit 1;; esac
           cat /tmp/tsping.log > ../run.log 2>/dev/null || true
           set +e
-          python circle.py $ARGS >> ../run.log 2>&1
+          python $SCRIPT $ARGS >> ../run.log 2>&1
           RC=$?
           set -e
           # 2 Dec: the error email names the real cause (1 Dec it blamed Threads for a phone link drop).
-          if [ $RC -eq 3 ]; then echo "Threads showed a login or block page, so the run stopped." > /tmp/why.txt
+          if [ $RC -eq 3 ] && [ "$SCRIPT" = xcircle.py ]; then echo "X showed a warning, label, lock or login page. X actions are PAUSED until Claude checks it; nothing more will be liked or replied on X." > /tmp/why.txt
+          elif [ $RC -eq 5 ]; then echo "The runner browser has no X login yet. Run login_once.py on the Mac and log into X." > /tmp/why.txt
+          elif [ $RC -eq 3 ]; then echo "Threads showed a login or block page, so the run stopped." > /tmp/why.txt
           elif [ $RC -eq 4 ] || grep -q 'net::ERR_SOCKS\|net::ERR_PROXY' ../run.log; then echo "Your phone connection (Tailscale) dropped during the run and did not come back. Threads did not block anything." > /tmp/why.txt
           elif [ $RC -ne 0 ]; then echo "The script stopped on an error (exit $RC). The cause is in the log." > /tmp/why.txt; fi
           grep '^PUBLIC:' ../run.log || true
@@ -112,4 +115,4 @@ jobs:
         working-directory: dmsender
         run: |
           [ -s /tmp/why.txt ] || echo "The run failed before the circle script finished. The cause is in the log." > /tmp/why.txt
-          python3 -c "from common import email, run_link; why=open('/tmp/why.txt').read().strip(); email('Threads circle ERROR: ${{ inputs.job }} run failed', why + chr(10)+chr(10) + 'Full log is in the encrypted artifact (private.enc). Run: ' + run_link())" > /dev/null 2>&1
+          python3 -c "from common import email, run_link; why=open('/tmp/why.txt').read().strip(); email(('X' if '${{ inputs.job }}'.startswith('x') else 'Threads') + ' circle ERROR: ${{ inputs.job }} run failed', why + chr(10)+chr(10) + 'Full log is in the encrypted artifact (private.enc). Run: ' + run_link())" > /dev/null 2>&1
