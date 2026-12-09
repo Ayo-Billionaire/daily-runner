@@ -78,6 +78,14 @@ function due(d) {
   // 10:30 is clear of the 04:23 finder and the 11:30 tick. 8 Dec 2026 (Ayo): coaches AND service business owners, US/UK/Europe,
   // 10 a day (week cap 70 in intake.py), likes and comments only.
   if (hm === '10:30') out.push(['circle.yml', { job: 'intake', limit: '10', dry_run: 'false' }]);
+  // 8 Dec 2026 X circle (Ayo: "yes, build it"): same people on X, likes + replies, ramped daily caps in xcircle.py.
+  // xintake/xfind/xread use only TwitterAPI.io (a few minutes, no phone). 12:00 and 12:15 sit after the 11:30 tick and before
+  // the 12:35 sync; xread 13:25 after the 12:50 Threads read; the X writer routine plans at 13:43.
+  // 9 Dec 2026 (Ayo: "lets do chrome"): X answers 403 to the runner browser, so xact/xcheck are NOT on the
+  // clock; Claude carries out the plans in the Studying Chrome profile (xcircle.py xtodo / xdone).
+  if (hm === '12:00') out.push(['circle.yml', { job: 'xintake', limit: '5', dry_run: 'false' }]);
+  if (hm === '12:15') out.push(['circle.yml', { job: 'xfind', limit: '60', dry_run: 'false' }]);
+  if (hm === '13:25') out.push(['circle.yml', { job: 'xread', limit: '60', dry_run: 'false' }]);
   // 2 Dec 2026 one-off cloud tests of the finder fix (4e1fb11) and the first real intake, in the only clear window of a weekday:
   // after the 21:36 send, and intake after the 22:45 summary so it never cancels a waiting summary in the shared queue.
   if (d.toISOString().slice(0, 10) === '2026-12-02') {

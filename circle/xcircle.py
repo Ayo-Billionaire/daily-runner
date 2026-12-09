@@ -550,6 +550,136 @@ def run_xact(a):
     print(f'PUBLIC: xact acted on {acted}')
 
 
+# ---------- Chrome route (Ayo 9 Dec 2026: "lets do chrome") ----------
+# X refuses the hidden runner browser (403, 8 Dec), so likes and replies are done by Claude in the Studying Chrome
+# profile during a session. xtodo hands over today's plans within the day caps; xdone writes the results back exactly
+# like xact would (touch log, next touch, touches), marked (chrome). The cloud writer keeps planning every day.
+
+def _todo_path(day):
+    d = os.path.expanduser('~/.claude/skills/x-engage/runs')
+    os.makedirs(d, exist_ok=True)
+    return os.path.join(d, f'circle-todo-{day}.json')
+
+
+def x_gate_ok(handle, their, reply):
+    """reply_gate.py with platform x (22 words, 170 characters)."""
+    import subprocess, tempfile
+    with tempfile.NamedTemporaryFile('w', suffix='.json', delete=False) as fh:
+        json.dump([{'platform': 'x', 'who': handle, 'their': their, 'reply': reply, 'question_reason': ''}], fh)
+    res = subprocess.run([sys.executable, os.path.join(HERE, 'reply_gate.py'), fh.name], capture_output=True, text=True)
+    return res.returncode == 0, res.stdout.strip()[-300:]
+
+
+def run_xtodo(a):
+    st, day = xstate(), now().date()
+    if st.get('paused'):
+        print('X is PAUSED, do nothing:', st['paused'])
+        sys.exit(3)
+    every = C.rows()
+    lk_cap, rp_cap = caps(day)
+    lk_done, rp_done = done_today(every, day)
+    lk_left, rp_left = max(0, lk_cap - lk_done), max(0, rp_cap - rp_done)
+    stale, todo = [], []
+    for r in every:
+        f = r['fields']
+        if not f.get('X plan today') or f.get('Stage') not in C.LIVE_STAGES:
+            continue
+        try:
+            plan = json.loads(f['X plan today'])
+        except Exception:
+            plan = {}
+        made = plan.get('made', '')
+        if made != day.isoformat():
+            stale.append((r['id'], {'X plan today': '', 'X touch log': ((f.get('X touch log') or '') + '\n' + f'{day} stale plan from {made or "an earlier day"} dropped (chrome)').strip()}))
+            continue
+        acts = []
+        for act in plan.get('actions', []):
+            kind = act.get('type')
+            if kind not in ('like', 'reply'):
+                continue  # never follows on X (Ayo 8 Dec)
+            if post_too_old(act, day):
+                acts.append({**act, 'do': False, 'why': f'older than {MAX_POST_AGE_DAYS} days or undated'})
+                continue
+            if kind == 'reply':
+                ok, out = x_gate_ok(x_handle(f), act.get('their', ''), act.get('text', ''))
+                if not ok:
+                    acts.append({**act, 'do': False, 'why': 'gate refused: ' + out})
+                    continue
+            acts.append({**act, 'do': True})
+        todo.append({'id': r['id'], 'handle': x_handle(f), 'name': f.get('Name', ''), 'actions': acts})
+    if stale and not a.dry_run:
+        C.patch(stale)
+    random.shuffle(todo)
+    out = {'day': day.isoformat(), 'caps': [lk_cap, rp_cap], 'done': [lk_done, rp_done], 'left': [lk_left, rp_left], 'people': todo}
+    path = _todo_path(day)
+    with open(path, 'w') as fh:
+        json.dump(out, fh, ensure_ascii=False, indent=1)
+    n_lk = sum(1 for p in todo for x in p['actions'] if x['do'] and x['type'] == 'like')
+    n_rp = sum(1 for p in todo for x in p['actions'] if x['do'] and x['type'] == 'reply')
+    print(f'xtodo {day}: {len(todo)} people, planned {n_lk} likes / {n_rp} replies; day caps {lk_cap}/{rp_cap}, done {lk_done}/{rp_done}, '
+          f'left {lk_left}/{rp_left}; stale dropped {len(stale)}{" (dry run, not saved)" if a.dry_run else ""}')
+    print('TODO FILE', path)
+
+
+def run_xdone(a):
+    """--results file: [{"id": rec, "results": [{"href", "type", "result", "text"?}]}]; result is liked / already liked /
+    replied / skipped <why> / failed <why> / later (not tried, stays in the plan)."""
+    day = now().date()
+    res = json.load(open(a.results))
+    by_id = {r['id']: r for r in C.rows()}
+    pending, did_any = [], False
+    for item in res:
+        r = by_id.get(item['id'])
+        if not r:
+            print('unknown record', item['id'])
+            continue
+        f = r['fields']
+        try:
+            plan = json.loads(f.get('X plan today') or '{}')
+        except Exception:
+            plan = {}
+        lines, left = [], []
+        for x in item['results']:
+            kind, out = x['type'], x['result']
+            if out == 'later':
+                left.append(next((p for p in plan.get('actions', []) if p.get('href') == x['href'] and p.get('type') == kind), x))
+            elif out == 'replied':
+                lines.append(f"replied on {x['href']}: '{x.get('text', '')}'")
+            elif out in ('liked', 'already liked'):
+                lines.append(f"{out} {x['href']}")
+            else:
+                lines.append(f"{kind} {out}: {x['href']}")
+        fields = {}
+        if lines:
+            fields['X touch log'] = ((f.get('X touch log') or '') + '\n' + f'{day} ' + '; '.join(lines) + ' (chrome)').strip()
+        did = any(re.match(r'(liked|replied)\b', l) for l in lines)
+        did_any |= did
+        if left:
+            plan['actions'] = left
+            fields['X plan today'] = json.dumps(plan, ensure_ascii=False)
+        else:
+            fields.update({'X plan today': '', 'X last touch': day.isoformat(),
+                           'X next touch': (day + dt.timedelta(days=int(plan.get('next_days', 3)))).isoformat(),
+                           'X touches': int(f.get('X touches') or 0) + (1 if did else 0)})
+        pending.append((r['id'], fields))
+        print('XDONE', x_handle(f), lines, f'{len(left)} left for later' if left else '')
+    if a.dry_run:
+        print('dry run, nothing saved')
+        return
+    C.patch(pending)
+    st = xstate()
+    if did_any and not st.get('start'):
+        st['start'] = day.isoformat()  # week 1 of the ramp starts on the first real like or reply
+        save('x_circle', st)
+        root = os.path.dirname(HERE)
+        import subprocess
+        subprocess.run(['git', 'add', 'state/x_circle.enc'], cwd=root, check=True)
+        subprocess.run(['git', 'commit', '-q', '-m', 'state update', '--', 'state/x_circle.enc'], cwd=root, check=True)
+        subprocess.run(['git', 'pull', '-q', '--rebase', '--autostash'], cwd=root)
+        subprocess.run(['git', 'push', '-q'], cwd=root, check=True)
+    print(f'xdone saved {len(pending)} rows')
+
+
 # ---------- xcheck ----------
 
 def run_xcheck(a):
@@ -758,13 +888,14 @@ def run_xlogin(a):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('job', choices=['xfind', 'xintake', 'xread', 'xact', 'xcheck', 'xlogin'])
+    ap.add_argument('job', choices=['xfind', 'xintake', 'xread', 'xact', 'xcheck', 'xlogin', 'xtodo', 'xdone'])
+    ap.add_argument('--results', default='')
     ap.add_argument('--limit', type=int, default=60)
     ap.add_argument('--dry-run', action='store_true')
     ap.add_argument('--day', default='')
     a = ap.parse_args()
     try:
-        {'xfind': run_find, 'xintake': run_xintake, 'xread': run_xread, 'xact': run_xact, 'xcheck': run_xcheck, 'xlogin': run_xlogin}[a.job](a)
+        {'xfind': run_find, 'xintake': run_xintake, 'xread': run_xread, 'xact': run_xact, 'xcheck': run_xcheck, 'xlogin': run_xlogin, 'xtodo': run_xtodo, 'xdone': run_xdone}[a.job](a)
     except C.NoLogin:
         print('PUBLIC: no X login in the runner browser yet (run login_once.py and log into X)')
         sys.exit(5)
