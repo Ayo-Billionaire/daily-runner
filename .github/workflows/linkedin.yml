@@ -9,6 +9,7 @@ on:
       job: { description: 'phonetest, check (read only), collect (read only) or send', default: 'phonetest' }
       dry_run: { description: 'send only: true = everything except typing and sending', default: 'true' }
       as_of: { description: 'dry run only: pretend today is YYYY-MM-DD', default: '' }
+      new_only: { description: 'dry run only: true = only people with no thread yet', default: 'false' }
 permissions:
   contents: write
 concurrency:
@@ -95,7 +96,7 @@ jobs:
         run: |
           ARGS=""
           if [ "${{ github.event_name }}" = "schedule" ]; then ARGS="--start-delay 40"
-          elif [ "${{ inputs.dry_run }}" != "false" ]; then ARGS="--dry-run --force"; D="${{ inputs.as_of }}"
+          elif [ "${{ inputs.dry_run }}" != "false" ]; then ARGS="--dry-run --force"; D="${{ inputs.as_of }}"; [ "${{ inputs.new_only }}" = "true" ] && ARGS="$ARGS --new-only"
             case "$D" in "") ;; [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) ARGS="$ARGS --as-of $D";; *) echo "bad date"; exit 1;; esac
           fi
           set +e

@@ -64,11 +64,12 @@ def first_message(page, slug, item, person, dry):
     # button, so a Message button in "More profiles for you" can never be picked.
     found = page.evaluate("""(first) => {
       document.querySelectorAll('[data-li-msg]').forEach(e => e.removeAttribute('data-li-msg'));
-      const heads = [...document.querySelectorAll('main h1, main h2')].filter(h => h.innerText.toLowerCase().includes(first));
+      const root = document.querySelector('main') || document.body;
+      const heads = [...root.querySelectorAll('h1, h2, h3, p, span, a, div')].filter(h => h.children.length <= 3 && (h.innerText || '').trim().toLowerCase().startsWith(first) && (h.innerText || '').trim().length < 60);
       for (const h of heads) {
         let el = h;
         for (let i = 0; i < 8 && el; i++, el = el.parentElement) {
-          const b = [...el.querySelectorAll('button, a')].find(x => /^\\s*Message\\s*$/.test(x.innerText || ''));
+          const b = [...el.querySelectorAll('button, a')].find(x => /^\\s*Message\\s*$/.test(x.innerText || '') || /^Message\\b/i.test(x.getAttribute('aria-label') || ''));
           if (b) { b.setAttribute('data-li-msg', '1'); return true; }
         }
       }
@@ -77,6 +78,12 @@ def first_message(page, slug, item, person, dry):
     btn = page.locator('[data-li-msg="1"]').first
     if not found or not btn.count():
         shot(page, 'nomsgbtn-' + slug[:12])
+        print('debug nobutton:', page.evaluate("""(first) => JSON.stringify({
+          main: !!document.querySelector('main'),
+          heads: [...document.querySelectorAll('h1,h2,h3')].slice(0, 8).map(h => h.tagName + ':' + (h.innerText || '').trim().slice(0, 40)),
+          name: [...document.querySelectorAll('*')].filter(e => e.children.length <= 3 && (e.innerText || '').trim().toLowerCase().startsWith(first) && (e.innerText || '').trim().length < 60).slice(0, 5).map(e => e.tagName + '.' + (e.className || '').toString().slice(0, 40)),
+          msg: [...document.querySelectorAll('button, a, [role=button]')].filter(x => /message/i.test((x.innerText || '') + (x.getAttribute('aria-label') || ''))).slice(0, 8).map(x => x.tagName + '|' + (x.innerText || '').trim().slice(0, 30) + '|' + (x.getAttribute('aria-label') || '').slice(0, 40) + '|' + (x.getAttribute('href') || '').slice(0, 60))
+        })""", first))
         return 'nobutton'
     btn.click()
     time.sleep(random.uniform(4, 7))
@@ -228,6 +235,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--dry-run', action='store_true')
     ap.add_argument('--force', action='store_true', help='ignore the hours window (tests only)')
+    ap.add_argument('--new-only', action='store_true', help='dry runs only: just people with no thread yet')
     ap.add_argument('--as-of', default='', help='dry runs only: pretend today is this date')
     ap.add_argument('--start-delay', type=int, default=0, help='max minutes of random wait first')
     a = ap.parse_args()
@@ -255,6 +263,8 @@ def main():
         if not p or p['status'] != 'active' or item.get('attempted'):
             continue
         if item['stage'] != p['stage'] + 1 or not p.get('due') or p['due'] > today:
+            continue
+        if a.new_only and a.dry_run and data['people'][slug].get('thread'):
             continue
         todo.append(slug)
     print(f'PUBLIC: {len(todo)} approved message(s) due now')
