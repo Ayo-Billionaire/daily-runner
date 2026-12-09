@@ -60,9 +60,22 @@ def first_message(page, slug, item, person, dry):
     page.mouse.wheel(0, -5000)
     time.sleep(random.uniform(2, 4))
     first = person['name'].split()[0].lower()
-    card = page.locator('main section').filter(has=page.locator('h1')).first
-    btn = card.locator('button, a').filter(has_text=re.compile(r'^\s*Message\s*$')).first
-    if not btn.count():
+    # The top card: climb from the heading that holds THEIR name to the nearest block that has a Message
+    # button, so a Message button in "More profiles for you" can never be picked.
+    found = page.evaluate("""(first) => {
+      document.querySelectorAll('[data-li-msg]').forEach(e => e.removeAttribute('data-li-msg'));
+      const heads = [...document.querySelectorAll('main h1, main h2')].filter(h => h.innerText.toLowerCase().includes(first));
+      for (const h of heads) {
+        let el = h;
+        for (let i = 0; i < 8 && el; i++, el = el.parentElement) {
+          const b = [...el.querySelectorAll('button, a')].find(x => /^\\s*Message\\s*$/.test(x.innerText || ''));
+          if (b) { b.setAttribute('data-li-msg', '1'); return true; }
+        }
+      }
+      return false;
+    }""", first)
+    btn = page.locator('[data-li-msg="1"]').first
+    if not found or not btn.count():
         shot(page, 'nomsgbtn-' + slug[:12])
         return 'nobutton'
     btn.click()
