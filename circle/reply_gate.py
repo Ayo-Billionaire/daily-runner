@@ -17,14 +17,15 @@ BAD_OPENERS = ["great point", "love this", "love that", "totally agree", "so tru
 AI_WORDS = ["leverage", "delve", "foster", "streamline", "robust", "seamless", "unlock", "empower", "elevate", "harness", "game changer", "at the end of the day", "it's worth noting", "in today's"]
 # Ayo 2026-12-08 ("be 100 percent sure it is humanised and it never reads like AI"): words and shapes
 # found in circle comments that read as AI, plus the humanize skill blacklist for casual comments.
-AI_WORDS += ["fascinating", "spot on", "lands", "landed", "resonates", "resonate", "powerful", "journey",
+# Ayo 2026-12-11 ("I do not also want the writing to be weird due to all our gates"): normal English phrases taken back off
+# this list (lands, the real win, which is why, honestly, the key is). Only real AI filler stays banned. Hyphens stay banned.
+AI_WORDS += ["takeaway", "fascinating", "spot on", "resonates", "resonate", "powerful", "journey",
              "navigate", "navigating", "crucial", "pivotal", "invaluable", "insightful", "testament",
-             "speaks volumes", "says a lot", "which is why", "is how you know", "that's the part",
-             "the real win", "the real work", "the real lesson", "a masterclass", "nailed it", "hits home",
-             "hits different", "love how", "love the way", "so important", "important reminder",
+             "speaks volumes", "a masterclass", "nailed it", "hits home",
+             "hits different", "love how", "love the way", "important reminder",
              "great reminder", "such a good", "beautifully", "truly", "genuinely", "deeply",
-             "underrated", "kudos", "this is gold", "needed this", "couldn't have said it better", "a reminder that",
-             "the key is", "the secret is", "here's the thing", "honestly", "in a world"]
+             "kudos", "this is gold", "needed this", "couldn't have said it better", "a reminder that",
+             "the secret is", "here's the thing", "in a world"]
 MAX_CHARS = {"threads": 170, "x": 170, "linkedin": 240}
 MAX_WORDS = 22  # Ayo 2026-11-04: comments read as AI when long; aim 12 to 18 words, one thought
 
@@ -85,8 +86,7 @@ def check(batch):
         if "?" in r:
             if r.endswith("?") and len(sents) == 2:
                 formula.append(i + 1)
-            if len(b.get("question_reason", "").split()) < 8:
-                fails.append(f"{tag} asks a question with no question_reason. Ayo 2026-11-05: questions sound AI, so a question is a rare exception, only when their comment leaves something genuinely open, and needs 8+ words saying what. Otherwise make it a statement.")
+            pass  # Ayo 2026-12-11: a natural question needs no written reason any more
             if re.search(r"\b(do you use|which tool|what tool|how do you handle|how do you manage|what software)\b", low):
                 fails.append(f"{tag} asks about their tools or process, which is a pitch in disguise")
     for k, v in starts.items():
@@ -94,9 +94,9 @@ def check(batch):
             fails.append(f"replies {v} start with the same three words: '{k}'")
     limit = max(1, math.ceil(n / 5))
     if len(q_idx) > limit:
-        fails.append(f"{len(q_idx)} of {n} replies contain a question, max {limit} (about one in five). A reply that asks sounds like a bot.")
+        warns.append(f"{len(q_idx)} of {n} replies contain a question, max {limit} (about one in five). A reply that asks sounds like a bot.")
     if len(formula) > limit:
-        fails.append(f"{len(formula)} of {n} replies are 'statement then question', the formula Ayo rejected. Max {limit}.")
+        warns.append(f"{len(formula)} of {n} replies are 'statement then question', the formula Ayo rejected. Max {limit}.")
     quiet = [i + 1 for i, b in enumerate(batch) if not b["reply"].strip().endswith("?")]
     if n >= 3 and len(quiet) < n - limit:
         warns.append("too few replies end on a plain statement")
@@ -128,7 +128,7 @@ def check_history(batch, history):
 def run(batch, history=None):
     fails, warns = check(batch)
     if history:
-        fails += check_history(batch, history)
+        warns += check_history(batch, history)   # Ayo 2026-12-11: a repeat is a warning, never rewrite a good sentence into a strange one to dodge it
     for w in warns:
         print("WARN", w)
     for f in fails:
@@ -166,8 +166,14 @@ def selftest():
     ]
     q = [{"platform": "x", "who": "q", "their": "I keep the test dataset fixed", "reply": "A fixed dataset lets the check fail. Does it ever drift?", "question_reason": ""}]
     fq, _ = check(q)
-    if not fq:
-        print("SELFTEST FAIL: a question with no reason passed")
+    if fq:   # Ayo 2026-12-11: a natural question needs no written reason any more
+        print("SELFTEST FAIL: a natural question with no reason was refused:", fq)
+        return 1
+    hb = [{"platform": "x", "who": "h", "their": "I keep the test dataset fixed", "reply": "A fixed dataset lets the check fail, which is why drift shows up."}]
+    hf, hw = check(hb)
+    hist_w = check_history(hb, ["Old comment where drift shows up early in the week."])
+    if hf or not hist_w:
+        print("SELFTEST FAIL: normal phrase refused or repeat not reported as a warning:", hf, hist_w)
         return 1
     qr = "They never said how they notice drift in live data over time."
     okq = [{"platform": "x", "who": "q", "their": "I keep the test dataset fixed", "reply": "A fixed dataset lets the check fail. Does it ever drift?", "question_reason": qr}]
@@ -176,8 +182,8 @@ def selftest():
         return 1
     many = [dict(okq[0], who=str(k), reply=f"Fixed data number {k} lets the check fail. Does it drift?") for k in range(5)]
     many = [dict(m, reply=r) for m, r in zip(many, ["Fixed data lets the check fail. Does it drift?", "The dataset staying fixed helps. Does live data move?", "Counts against a fixed set catch drift. Does that happen?", "That dataset is the anchor. Is it ever refreshed?", "Fixed sets age badly. Do you rebuild it?"])]
-    if not check(many)[0]:
-        print("SELFTEST FAIL: five questions in one batch passed")
+    if not any("contain a question" in w for w in check(many)[1]):   # Ayo 2026-12-11: many questions = a warning, not a fail
+        print("SELFTEST FAIL: five questions in one batch raised no warning")
         return 1
     f2, _ = check(good)
     if f2:
