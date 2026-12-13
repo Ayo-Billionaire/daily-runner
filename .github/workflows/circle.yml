@@ -18,6 +18,9 @@ defaults:
     shell: bash
 jobs:
   circle:
+    # 13 Dec 2026 (Ayo): Threads pause switch. Repo variable THREADS_PAUSED=1 skips read, act, check and intake;
+    # X jobs (names start with x) still run. Resume: gh variable delete THREADS_PAUSED.
+    if: ${{ vars.THREADS_PAUSED != '1' || startsWith(inputs.job, 'x') }}
     # PUBLIC REPO: the log shows only lines starting PUBLIC: (counts). The full log and screenshots
     # go into private.enc, encrypted with STATE_KEY. Never echo names, links or config here.
     runs-on: ${{ inputs.runner || vars.RUNNER || 'ubuntu-24.04' }}
