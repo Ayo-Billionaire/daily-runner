@@ -746,10 +746,9 @@ def place_ok(loc):
                 or re.search(EU, loc, re.I))
 
 
-X_KINDS = ['dental practice owner', 'med spa owner', 'salon owner', 'law firm owner', 'realtor', 'CPA', 'HVAC company owner',
-           'plumbing company owner', 'roofing company owner', 'cleaning company owner', 'marketing agency owner', 'chiropractor',
-           'insurance agency owner', 'mortgage broker', 'landscaping company owner', 'bookkeeping firm owner', 'clinic owner',
-           'interior design studio owner', 'photography studio owner', 'staffing agency owner']
+X_KINDS = ['dentist', 'med spa', 'salon', 'law firm', 'realtor', 'CPA', 'HVAC', 'plumber', 'roofing', 'cleaning company',
+           'marketing agency', 'chiropractor', 'insurance agency', 'mortgage broker', 'landscaping', 'bookkeeper', 'interior designer',
+           'photographer', 'staffing agency', 'dental office']
 X_PLACES = ['Texas', 'Florida', 'California', 'New York', 'Chicago', 'Atlanta', 'Arizona', 'Ohio', 'North Carolina',
             'Colorado', 'London', 'Manchester', 'UK', 'Dublin', 'Seattle', 'Boston', 'Denver', 'Nashville']
 
@@ -774,7 +773,7 @@ def run_xintake(a):
     # 17 Dec 2026 (Ayo: X follows LinkedIn, all small business owners, no coaches): owner terms only on X.
     # Same day: the fixed terms ran dry (0 added 15 to 17 Dec, every result already seen), so each owner kind is paired
     # with a US/UK place too; the place in the query also helps the location check.
-    XT = [t for t in I.TERMS if 'coach' not in t.lower()] + [f'{k} {p}' for p in X_PLACES for k in X_KINDS]
+    XT = [f'{k} {p}' for p in X_PLACES for k in X_KINDS] + [t for t in I.TERMS if 'coach' not in t.lower()]  # short trade + place first: long phrases return 0
     terms = [XT[(k + i) % len(XT)] for i in range(4)]
     print(f'PUBLIC: xintake terms {len(terms)}, want up to {a.limit}')
     added, kinds, reasons = [], {}, {}
