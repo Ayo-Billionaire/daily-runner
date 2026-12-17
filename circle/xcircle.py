@@ -785,7 +785,21 @@ def run_xintake(a):
             break
         try:
             users = api('user/search', query=term).get('users') or []
-            if users: print('PUBLIC: xintake raw', {k3: (users[0].get(k3) if k3 != 'description' else len(users[0].get(k3) or '')) for k3 in ('screen_name', 'username', 'id', 'name', 'location', 'description', 'followers_count')})
+            # 17 Dec 2026: user/search sometimes returns ids only (handle, name, bio empty), which emptied the finder 15 to 17 Dec.
+            # Fill those from user/batch_info_by_ids, mapped to the search field names.
+            bare = [u for u in users if u.get('id') and not (u.get('screen_name') or u.get('username'))]
+            if bare:
+                try:
+                    full = {str(x.get('id')): x for x in (api('user/batch_info_by_ids', userIds=','.join(str(u['id']) for u in bare)).get('users') or [])}
+                except Exception as e:
+                    full = {}
+                    print('PUBLIC: xintake id lookup failed', str(e)[:80])
+                for u in bare:
+                    x = full.get(str(u['id']))
+                    if x:
+                        u.update({'screen_name': x.get('userName'), 'name': x.get('name'), 'description': x.get('description'),
+                                  'location': x.get('location'), 'followers_count': x.get('followers')})
+                print('PUBLIC: xintake filled', sum(1 for u in bare if u.get('screen_name')), 'of', len(bare), 'id only results')
             print('PUBLIC: xintake term', repr(term), 'gave', len(users), 'first', [(u.get('screen_name') or u.get('username') or u.get('userName') or '?') for u in users[:3]])
         except Exception as e:
             print('search failed', term, str(e)[:80])
