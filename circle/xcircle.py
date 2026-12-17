@@ -785,6 +785,7 @@ def run_xintake(a):
             break
         try:
             users = api('user/search', query=term).get('users') or []
+            if users: print('PUBLIC: xintake raw', {k3: (users[0].get(k3) if k3 != 'description' else len(users[0].get(k3) or '')) for k3 in ('screen_name', 'username', 'id', 'name', 'location', 'description', 'followers_count')})
             print('PUBLIC: xintake term', repr(term), 'gave', len(users), 'first', [(u.get('screen_name') or u.get('username') or u.get('userName') or '?') for u in users[:3]])
         except Exception as e:
             print('search failed', term, str(e)[:80])
