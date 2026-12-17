@@ -746,6 +746,14 @@ def place_ok(loc):
                 or re.search(EU, loc, re.I))
 
 
+def x_owner(text):
+    """17 Dec 2026 (Ayo): X takes small business owners only, never coaches. Returns 'owner' or ''."""
+    import intake as I
+    if re.search(r"\b(coach|coaching|coaches)\b", text, re.I):
+        return ''
+    return 'owner' if I.fits(text) == 'owner' else ''
+
+
 def run_xintake(a):
     import intake as I
     st = xstate()
@@ -755,7 +763,9 @@ def run_xintake(a):
     have_name = {re.sub(r'\W+', ' ', r['fields'].get('Coach', '').lower()).strip() for r in every}
     seen = st.get('seen', {})
     k = st.get('term_i', 0)
-    terms = [I.TERMS[(k + i) % len(I.TERMS)] for i in range(4)]
+    # 17 Dec 2026 (Ayo: X follows LinkedIn, all small business owners, no coaches): owner terms only on X.
+    XT = [t for t in I.TERMS if 'coach' not in t.lower()]
+    terms = [XT[(k + i) % len(XT)] for i in range(4)]
     print(f'PUBLIC: xintake terms {len(terms)}, want up to {a.limit}')
     added, kinds, reasons = [], {}, {}
 
@@ -778,7 +788,7 @@ def run_xintake(a):
                 continue
             seen[un.lower()] = today()
             bio = (u.get('description') or '').replace('\n', ' ')
-            kind = I.fits(bio + ' | ' + (u.get('name') or ''))
+            kind = x_owner(bio + ' | ' + (u.get('name') or ''))
             if not kind:
                 why('type'); continue
             if not place_ok(u.get('location')):
@@ -793,7 +803,7 @@ def run_xintake(a):
             if not site or I.SKIP_HOSTS.search(site) or 't.co/' in site:
                 why('no own site'); continue
             bio = (full_bio or bio).replace('\n', ' ')
-            kind = I.fits(bio + ' | ' + (u.get('name') or ''))
+            kind = x_owner(bio + ' | ' + (u.get('name') or ''))
             if not kind:
                 why('type'); continue
             hs = host(site)
@@ -828,7 +838,7 @@ def run_xintake(a):
         return
     for i in range(0, len(added), 10):
         C._at('POST', C.table_path(), {'records': [{'fields': f} for f in added[i:i + 10]], 'typecast': True})
-    st['seen'], st['term_i'] = seen, (k + len(terms)) % len(I.TERMS)
+    st['seen'], st['term_i'] = seen, (k + len(terms)) % len(XT)
     save('x_circle', st)
     commit('x circle intake')
     print(f'PUBLIC: xintake added {len(added)}')
