@@ -785,16 +785,22 @@ def run_xintake(a):
             break
         try:
             users = api('user/search', query=term).get('users') or []
-            print('PUBLIC: xintake term', repr(term), 'gave', len(users), 'first', [(u.get('screen_name') or u.get('username') or '?') for u in users[:3]])
+            print('PUBLIC: xintake term', repr(term), 'gave', len(users), 'first', [(u.get('screen_name') or u.get('username') or u.get('userName') or '?') for u in users[:3]])
         except Exception as e:
             print('search failed', term, str(e)[:80])
             continue
         for u in users:
             if len(added) >= a.limit:
                 break
-            un = u.get('screen_name') or u.get('username') or ''
-            if not un or un.lower() in have_x or un.lower() in seen or un.lower() == ME:
-                why('known')
+            un = u.get('screen_name') or u.get('username') or u.get('userName') or ''
+            if not un:
+                why('no handle ' + ','.join(sorted(u.keys()))[:120])
+                continue
+            if un.lower() in have_x or un.lower() == ME:
+                why('known (in circle)')
+                continue
+            if un.lower() in seen:
+                why('known (seen before)')
                 continue
             seen[un.lower()] = today()
             bio = (u.get('description') or '').replace('\n', ' ')
