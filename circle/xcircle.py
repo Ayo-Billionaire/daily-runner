@@ -754,11 +754,10 @@ X_PLACES = ['Texas', 'Florida', 'California', 'New York', 'Chicago', 'Atlanta', 
 
 
 def x_owner(text):
-    """17 Dec 2026 (Ayo): X takes small business owners only, never coaches. Returns 'owner' or ''."""
+    """17 Dec 2026 (Ayo): X takes every small business owner: trades, agencies, and coaches who run their own
+    practice. Both paths still need an own website later (no own site = skipped). Returns 'coach', 'owner' or ''."""
     import intake as I
-    if re.search(r"\b(coach|coaching|coaches)\b", text, re.I):
-        return ''
-    return 'owner' if I.fits(text) == 'owner' else ''
+    return I.fits(text)
 
 
 def run_xintake(a):
@@ -773,7 +772,7 @@ def run_xintake(a):
     # 17 Dec 2026 (Ayo: X follows LinkedIn, all small business owners, no coaches): owner terms only on X.
     # Same day: the fixed terms ran dry (0 added 15 to 17 Dec, every result already seen), so each owner kind is paired
     # with a US/UK place too; the place in the query also helps the location check.
-    XT = [f'{k} {p}' for p in X_PLACES for k in X_KINDS] + [t for t in I.TERMS if 'coach' not in t.lower()]  # short trade + place first: long phrases return 0
+    XT = [f'{k} {p}' for p in X_PLACES for k in X_KINDS] + list(I.TERMS)  # short trade + place first: long phrases return 0
     terms = [XT[(k + i) % len(XT)] for i in range(4)]
     print(f'PUBLIC: xintake terms {len(terms)}, want up to {a.limit}')
     added, kinds, reasons = [], {}, {}
